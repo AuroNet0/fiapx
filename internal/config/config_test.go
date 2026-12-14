@@ -1,0 +1,161 @@
+package config
+
+import (
+	"strings"
+	"testing"
+	"time"
+)
+
+func envLookup(env map[string]string) lookupFunc {
+	return func(key string) (string, bool) {
+		v, ok := env[key]
+		return v, ok
+	}
+}
+
+func TestLoadDefaults(t *testing.T) {
+	cfg, err := load(envLookup(nil))
+	if err != nil {
+		t.Fatalf("load() erro inesperado: %v", err)
+	}
+
+	checks := []struct {
+		name string
+		got  any
+		want any
+	}{
+		{"LogLevel", cfg.LogLevel, DefaultLogLevel},
+		{"HTTP.Port", cfg.HTTP.Port, DefaultHTTPPort},
+		{"Database.URL", cfg.Database.URL, DefaultDatabaseURL},
+		{"RabbitMQ.URL", cfg.RabbitMQ.URL, DefaultRabbitMQURL},
+		{"Storage.DataDir", cfg.Storage.DataDir, DefaultDataDir},
+		{"Processor.FFmpegPath", cfg.Processor.FFmpegPath, DefaultFFmpegPath},
+		{"Processor.FramesPerSecond", cfg.Processor.FramesPerSecond, DefaultFramesPerSecond},
+		{"Processor.FFmpegTimeout", cfg.Processor.FFmpegTimeout, DefaultFFmpegTimeout},
+		{"Worker.Concurrency", cfg.Worker.Concurrency, DefaultWorkerConcurrency},
+		{"JWT.Secret", cfg.JWT.Secret, DefaultJWTSecret},
+		{"JWT.TTL", cfg.JWT.TTL, DefaultJWTTTL},
+		{"SMTP.Host", cfg.SMTP.Host, DefaultSMTPHost},
+		{"SMTP.Port", cfg.SMTP.Port, DefaultSMTPPort},
+		{"SMTP.Username", cfg.SMTP.Username, ""},
+		{"SMTP.Password", cfg.SMTP.Password, ""},
+		{"SMTP.From", cfg.SMTP.From, DefaultSMTPFrom},
+	}
+	for _, c := range checks {
+		if c.got != c.want {
+			t.Errorf("%s = %v, esperado %v", c.name, c.got, c.want)
+		}
+	}
+	if !cfg.UsesDefaultJWTSecret() {
+		t.Error("UsesDefaultJWTSecret() = false, esperado true")
+	}
+}
+
+func TestLoadFromEnv(t *testing.T) {
+	env := map[string]string{
+		"LOG_LEVEL":          "debug",
+		"HTTP_PORT":          "9090",
+		"DATABASE_URL":       "postgres://u:p@db:5432/x",
+		"RABBITMQ_URL":       "amqp://u:p@mq:5672/",
+		"DATA_DIR":           "/data",
+		"FFMPEG_PATH":        "/usr/bin/ffmpeg",
+		"FRAMES_PER_SECOND":  "2",
+		"FFMPEG_TIMEOUT":     "90s",
+		"WORKER_CONCURRENCY": "4",
+		"JWT_SECRET":         "segredo",
+		"JWT_TTL":            "1h",
+		"SMTP_HOST":          "mailpit",
+		"SMTP_PORT":          "2525",
+		"SMTP_USERNAME":      "user",
+		"SMTP_PASSWORD":      "pass",
+		"SMTP_FROM":          "x@y.z",
+	}
+
+	cfg, err := load(envLookup(env))
+	if err != nil {
+		t.Fatalf("load() erro inesperado: %v", err)
+	}
+
+	want := Config{
+		LogLevel:  "debug",
+		HTTP:      HTTPConfig{Port: 9090},
+		Database:  DatabaseConfig{URL: "postgres://u:p@db:5432/x"},
+		RabbitMQ:  RabbitMQConfig{URL: "amqp://u:p@mq:5672/"},
+		Storage:   StorageConfig{DataDir: "/data"},
+		Processor: ProcessorConfig{FFmpegPath: "/usr/bin/ffmpeg", FramesPerSecond: 2, FFmpegTimeout: 90 * time.Second},
+		Worker:    WorkerConfig{Concurrency: 4},
+		JWT:       JWTConfig{Secret: "segredo", TTL: time.Hour},
+		SMTP:      SMTPConfig{Host: "mailpit", Port: 2525, Username: "user", Password: "pass", From: "x@y.z"},
+	}
+	if cfg != want {
+		t.Errorf("load() =\n%+v\nesperado\n%+v", cfg, want)
+	}
+	if cfg.UsesDefaultJWTSecret() {
+		t.Error("UsesDefaultJWTSecret() = true, esperado false")
+	}
+}
+
+func TestLoadBlankValuesUseDefaults(t *testing.T) {
+	cfg, err := load(envLookup(map[string]string{"HTTP_PORT": "  ", "DATA_DIR": ""}))
+	if err != nil {
+		t.Fatalf("load() erro inesperado: %v", err)
+	}
+	if cfg.HTTP.Port != DefaultHTTPPort || cfg.Storage.DataDir != DefaultDataDir {
+		t.Errorf("valores vazios deveriam usar o padrão, obtido porta=%d dataDir=%q", cfg.HTTP.Port, cfg.Storage.DataDir)
+	}
+}
+
+func TestLoadInvalidValues(t *testing.T) {
+	tests := []struct {
+		name    string
+		env     map[string]string
+		wantMsg string
+	}{
+		{"porta não numérica", map[string]string{"HTTP_PORT": "abc"}, "HTTP_PORT deve ser um número inteiro"},
+		{"porta fora do intervalo", map[string]string{"HTTP_PORT": "70000"}, "HTTP_PORT fora do intervalo"},
+		{"porta smtp zero", map[string]string{"SMTP_PORT": "0"}, "SMTP_PORT fora do intervalo"},
+		{"timeout inválido", map[string]string{"FFMPEG_TIMEOUT": "dez minutos"}, "FFMPEG_TIMEOUT deve ser uma duração"},
+		{"timeout negativo", map[string]string{"FFMPEG_TIMEOUT": "-1s"}, "FFMPEG_TIMEOUT deve ser maior que zero"},
+		{"fps zero", map[string]string{"FRAMES_PER_SECOND": "0"}, "FRAMES_PER_SECOND deve ser maior que zero"},
+		{"concorrência negativa", map[string]string{"WORKER_CONCURRENCY": "-2"}, "WORKER_CONCURRENCY deve ser maior que zero"},
+		{"jwt ttl zero", map[string]string{"JWT_TTL": "0s"}, "JWT_TTL deve ser maior que zero"},
+		{"log level inválido", map[string]string{"LOG_LEVEL": "verbose"}, "LOG_LEVEL inválido"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			_, err := load(envLookup(tt.env))
+			if err == nil {
+				t.Fatal("load() deveria retornar erro")
+			}
+			if !strings.Contains(err.Error(), tt.wantMsg) {
+				t.Errorf("erro = %q, esperado conter %q", err.Error(), tt.wantMsg)
+			}
+		})
+	}
+}
+
+func TestLoadReportsAllErrors(t *testing.T) {
+	_, err := load(envLookup(map[string]string{
+		"HTTP_PORT":          "x",
+		"WORKER_CONCURRENCY": "0",
+	}))
+	if err == nil {
+		t.Fatal("load() deveria retornar erro")
+	}
+	for _, want := range []string{"HTTP_PORT", "WORKER_CONCURRENCY"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("erro %q deveria mencionar %s", err.Error(), want)
+		}
+	}
+}
+
+func TestLoadUsesProcessEnv(t *testing.T) {
+	t.Setenv("HTTP_PORT", "8181")
+	cfg, err := Load()
+	if err != nil {
+		t.Fatalf("Load() erro inesperado: %v", err)
+	}
+	if cfg.HTTP.Port != 8181 {
+		t.Errorf("HTTP.Port = %d, esperado 8181", cfg.HTTP.Port)
+	}
+}

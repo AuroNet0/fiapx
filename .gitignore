@@ -1,0 +1,35 @@
+# Binários e artefatos de build
+/bin/
+/dist/
+*.exe
+*.exe~
+*.dll
+*.so
+*.dylib
+*.test
+*.out
+coverage.*
+
+# Workspace Go
+go.work
+go.work.sum
+
+# Variáveis de ambiente (manter só o .env.example)
+.env
+.env.*
+!.env.example
+
+# Dados locais (vídeos, ZIPs, temporários)
+/data/
+/uploads/
+/outputs/
+/temp/
+/tmp/
+
+# IDEs e sistema operacional
+.idea/
+.vscode/
+*.swp
+.DS_Store
+__MACOSX/
+Thumbs.db

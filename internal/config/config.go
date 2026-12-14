@@ -1,0 +1,234 @@
+// Package config carrega a configuração dos serviços a partir de variáveis de
+// ambiente, aplicando valores padrão adequados para desenvolvimento local.
+package config
+
+import (
+	"errors"
+	"fmt"
+	"os"
+	"strconv"
+	"strings"
+	"time"
+)
+
+// Config agrupa a configuração usada pelos serviços api, worker e notifier.
+type Config struct {
+	LogLevel  string
+	HTTP      HTTPConfig
+	Database  DatabaseConfig
+	RabbitMQ  RabbitMQConfig
+	Storage   StorageConfig
+	Processor ProcessorConfig
+	Worker    WorkerConfig
+	JWT       JWTConfig
+	SMTP      SMTPConfig
+}
+
+// HTTPConfig configura o servidor HTTP da api.
+type HTTPConfig struct {
+	Port int
+}
+
+// DatabaseConfig configura a conexão com o PostgreSQL.
+type DatabaseConfig struct {
+	URL string
+}
+
+// RabbitMQConfig configura a conexão com o RabbitMQ.
+type RabbitMQConfig struct {
+	URL string
+}
+
+// StorageConfig configura onde os vídeos e ZIPs são gravados.
+type StorageConfig struct {
+	DataDir string
+}
+
+// ProcessorConfig configura a extração de frames.
+type ProcessorConfig struct {
+	FFmpegPath      string
+	FramesPerSecond int
+	FFmpegTimeout   time.Duration
+}
+
+// WorkerConfig configura o consumo da fila de processamento.
+type WorkerConfig struct {
+	Concurrency int
+}
+
+// JWTConfig configura a emissão e validação de tokens.
+type JWTConfig struct {
+	Secret string
+	TTL    time.Duration
+}
+
+// SMTPConfig configura o envio de e-mails.
+type SMTPConfig struct {
+	Host     string
+	Port     int
+	Username string
+	Password string
+	From     string
+}
+
+// Valores padrão, pensados para rodar localmente com o docker-compose.
+const (
+	DefaultLogLevel          = "info"
+	DefaultHTTPPort          = 8080
+	DefaultDatabaseURL       = "postgres://fiapx:fiapx@localhost:5432/fiapx?sslmode=disable"
+	DefaultRabbitMQURL       = "amqp://guest:guest@localhost:5672/"
+	DefaultDataDir           = "./data"
+	DefaultFFmpegPath        = "ffmpeg"
+	DefaultFramesPerSecond   = 1
+	DefaultFFmpegTimeout     = 10 * time.Minute
+	DefaultWorkerConcurrency = 2
+	DefaultJWTSecret         = "dev-secret-change-me"
+	DefaultJWTTTL            = 24 * time.Hour
+	DefaultSMTPHost          = "localhost"
+	DefaultSMTPPort          = 1025
+	DefaultSMTPFrom          = "FIAP X <noreply@fiapx.local>"
+)
+
+// Load lê a configuração das variáveis de ambiente do processo.
+func Load() (Config, error) {
+	return load(os.LookupEnv)
+}
+
+type lookupFunc func(key string) (string, bool)
+
+func load(lookup lookupFunc) (Config, error) {
+	r := reader{lookup: lookup}
+
+	cfg := Config{
+		LogLevel: r.string("LOG_LEVEL", DefaultLogLevel),
+		HTTP: HTTPConfig{
+			Port: r.int("HTTP_PORT", DefaultHTTPPort),
+		},
+		Database: DatabaseConfig{
+			URL: r.string("DATABASE_URL", DefaultDatabaseURL),
+		},
+		RabbitMQ: RabbitMQConfig{
+			URL: r.string("RABBITMQ_URL", DefaultRabbitMQURL),
+		},
+		Storage: StorageConfig{
+			DataDir: r.string("DATA_DIR", DefaultDataDir),
+		},
+		Processor: ProcessorConfig{
+			FFmpegPath:      r.string("FFMPEG_PATH", DefaultFFmpegPath),
+			FramesPerSecond: r.int("FRAMES_PER_SECOND", DefaultFramesPerSecond),
+			FFmpegTimeout:   r.duration("FFMPEG_TIMEOUT", DefaultFFmpegTimeout),
+		},
+		Worker: WorkerConfig{
+			Concurrency: r.int("WORKER_CONCURRENCY", DefaultWorkerConcurrency),
+		},
+		JWT: JWTConfig{
+			Secret: r.string("JWT_SECRET", DefaultJWTSecret),
+			TTL:    r.duration("JWT_TTL", DefaultJWTTTL),
+		},
+		SMTP: SMTPConfig{
+			Host:     r.string("SMTP_HOST", DefaultSMTPHost),
+			Port:     r.int("SMTP_PORT", DefaultSMTPPort),
+			Username: r.string("SMTP_USERNAME", ""),
+			Password: r.string("SMTP_PASSWORD", ""),
+			From:     r.string("SMTP_FROM", DefaultSMTPFrom),
+		},
+	}
+
+	// Erros de conversão e de validação são reportados juntos.
+	if err := errors.Join(append(r.errs, cfg.validate())...); err != nil {
+		return Config{}, err
+	}
+	return cfg, nil
+}
+
+func (c Config) validate() error {
+	var errs []error
+
+	switch strings.ToLower(c.LogLevel) {
+	case "debug", "info", "warn", "error":
+	default:
+		errs = append(errs, fmt.Errorf("LOG_LEVEL inválido: %q (use debug, info, warn ou error)", c.LogLevel))
+	}
+	if !validPort(c.HTTP.Port) {
+		errs = append(errs, fmt.Errorf("HTTP_PORT fora do intervalo 1-65535: %d", c.HTTP.Port))
+	}
+	if !validPort(c.SMTP.Port) {
+		errs = append(errs, fmt.Errorf("SMTP_PORT fora do intervalo 1-65535: %d", c.SMTP.Port))
+	}
+	if c.Processor.FramesPerSecond <= 0 {
+		errs = append(errs, fmt.Errorf("FRAMES_PER_SECOND deve ser maior que zero: %d", c.Processor.FramesPerSecond))
+	}
+	if c.Processor.FFmpegTimeout <= 0 {
+		errs = append(errs, fmt.Errorf("FFMPEG_TIMEOUT deve ser maior que zero: %s", c.Processor.FFmpegTimeout))
+	}
+	if c.Worker.Concurrency <= 0 {
+		errs = append(errs, fmt.Errorf("WORKER_CONCURRENCY deve ser maior que zero: %d", c.Worker.Concurrency))
+	}
+	if c.JWT.TTL <= 0 {
+		errs = append(errs, fmt.Errorf("JWT_TTL deve ser maior que zero: %s", c.JWT.TTL))
+	}
+
+	return errors.Join(errs...)
+}
+
+// UsesDefaultJWTSecret indica se o segredo JWT ainda é o valor de desenvolvimento.
+func (c Config) UsesDefaultJWTSecret() bool {
+	return c.JWT.Secret == DefaultJWTSecret
+}
+
+func validPort(p int) bool {
+	return p > 0 && p <= 65535
+}
+
+// reader lê variáveis acumulando erros de conversão, para que todos os
+// problemas de configuração sejam reportados de uma vez.
+type reader struct {
+	lookup lookupFunc
+	errs   []error
+}
+
+// raw devolve o valor da variável; vazia ou só com espaços conta como ausente.
+func (r *reader) raw(key string) (string, bool) {
+	v, ok := r.lookup(key)
+	if !ok {
+		return "", false
+	}
+	v = strings.TrimSpace(v)
+	if v == "" {
+		return "", false
+	}
+	return v, true
+}
+
+func (r *reader) string(key, def string) string {
+	if v, ok := r.raw(key); ok {
+		return v
+	}
+	return def
+}
+
+func (r *reader) int(key string, def int) int {
+	v, ok := r.raw(key)
+	if !ok {
+		return def
+	}
+	n, err := strconv.Atoi(v)
+	if err != nil {
+		r.errs = append(r.errs, fmt.Errorf("%s deve ser um número inteiro: %q", key, v))
+		return def
+	}
+	return n
+}
+
+func (r *reader) duration(key string, def time.Duration) time.Duration {
+	v, ok := r.raw(key)
+	if !ok {
+		return def
+	}
+	d, err := time.ParseDuration(v)
+	if err != nil {
+		r.errs = append(r.errs, fmt.Errorf("%s deve ser uma duração (ex.: 30s, 10m): %q", key, v))
+		return def
+	}
+	return d
+}

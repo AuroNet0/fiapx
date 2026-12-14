@@ -1,0 +1,30 @@
+.git
+.gitignore
+.dockerignore
+.idea
+.vscode
+__MACOSX
+.DS_Store
+.env
+.env.*
+!.env.example
+
+# Dados locais e binários
+data
+uploads
+outputs
+temp
+tmp
+bin
+dist
+*.exe
+*.test
+*.out
+coverage.*
+
+# Não fazem parte das imagens
+legacy
+deploy
+docs
+*.md
+*.txt

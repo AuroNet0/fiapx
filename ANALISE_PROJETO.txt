@@ -1,0 +1,240 @@
+================================================================================
+ ANÁLISE DO PROJETO INICIAL - FIAP X (Processador de Vídeos)
+ Data da análise: 14/12/2026
+ Diretório: projeto-fiapx/
+================================================================================
+
+1. VISÃO GERAL
+--------------------------------------------------------------------------------
+Aplicação web monolítica escrita em Go (módulo "video-processor") que:
+  - recebe o upload de um arquivo de vídeo por um formulário HTML;
+  - extrai 1 frame por segundo do vídeo usando o ffmpeg (chamado como processo
+    externo);
+  - compacta os frames (PNG) num arquivo ZIP;
+  - disponibiliza o ZIP para download e lista os ZIPs já gerados.
+
+Todo o código está num único arquivo (main.go, ~500 linhas), incluindo a página
+HTML/CSS/JS embutida numa string. Não há banco de dados, fila, autenticação,
+testes nem configuração externa. O próprio Dockerfile se declara "sem boas
+práticas - propositalmente", o que indica que o projeto é um ponto de partida
+para ser refatorado/evoluído (ex.: arquitetura, qualidade, segurança, deploy).
+
+
+2. ESTRUTURA DE ARQUIVOS
+--------------------------------------------------------------------------------
+projeto-fiapx/
+ ├── main.go          Toda a aplicação (servidor, handlers, ffmpeg, zip, HTML)
+ ├── go.mod           Módulo "video-processor", Go 1.21, dependência Gin v1.9.1
+ ├── go.sum           Checksums das dependências
+ ├── Dockerfile       Imagem golang:1.21-alpine + ffmpeg, executa "go run"
+ ├── uploads/         (vazio) vídeos recebidos
+ ├── outputs/         (vazio) ZIPs gerados
+ ├── temp/            (vazio) frames temporários durante o processamento
+ ├── .idea/           Configuração do IntelliJ (configurado como módulo JAVA,
+ │                    JDK 25 - não corresponde a um projeto Go)
+ └── __MACOSX/        Lixo de metadados do macOS gerado ao descompactar um .zip
+                      (arquivos "._*"); pode ser apagado.
+
+Ausentes: README, .gitignore, .dockerignore, testes, docker-compose, CI/CD,
+arquivos de configuração (.env), repositório git (a pasta não é um repo git).
+
+
+3. TECNOLOGIAS E DEPENDÊNCIAS
+--------------------------------------------------------------------------------
+  - Linguagem: Go 1.21
+  - Framework HTTP: github.com/gin-gonic/gin v1.9.1 (única dependência direta;
+    as demais do go.mod são indiretas, trazidas pelo Gin)
+  - Ferramenta externa: ffmpeg (precisa estar instalado no PATH)
+  - Biblioteca padrão: archive/zip, os/exec, path/filepath, io, time
+  - Front-end: HTML + CSS + JavaScript puro (fetch API), embutido no Go
+  - Observação: Go 1.21 e várias dependências (golang.org/x/net v0.10.0,
+    x/crypto v0.9.0, etc.) estão desatualizadas e possuem vulnerabilidades
+    conhecidas publicadas. Recomenda-se atualizar e rodar "govulncheck ./...".
+
+
+4. ENDPOINTS (API)
+--------------------------------------------------------------------------------
+  Método  Rota                  Função               Descrição
+  ------  --------------------  -------------------  ---------------------------
+  GET     /                     (inline)             Página HTML de upload
+  POST    /upload               handleVideoUpload    Recebe campo multipart
+                                                     "video", processa e
+                                                     responde JSON
+  GET     /download/:filename   handleDownload       Baixa um ZIP de outputs/
+  GET     /api/status           handleStatus         Lista ZIPs em outputs/
+                                                     (nome, tamanho, data, URL)
+  GET     /uploads/*            r.Static             Serve arquivos de uploads/
+  GET     /outputs/*            r.Static             Serve arquivos de outputs/
+
+  Middleware global de CORS: Access-Control-Allow-Origin "*", métodos
+  POST/GET/OPTIONS; requisições OPTIONS retornam 204.
+  Porta fixa: 8080 (hard-coded).
+
+  Resposta de /upload (struct ProcessingResult):
+    { "success": bool, "message": string, "zip_path": string,
+      "frame_count": int, "images": [string] }
+
+
+5. FLUXO DE PROCESSAMENTO (main.go)
+--------------------------------------------------------------------------------
+  main()            -> createDirs() cria uploads/, outputs/, temp/
+                    -> configura Gin, CORS, rotas e sobe em :8080
+  handleVideoUpload -> lê o arquivo do form ("video")
+                    -> valida extensão (isValidVideoFile: mp4, avi, mov, mkv,
+                       wmv, flv, webm)
+                    -> salva em uploads/<AAAAMMDD_HHMMSS>_<nome original>
+                    -> chama processVideo() DE FORMA SÍNCRONA (o cliente fica
+                       aguardando até o fim)
+                    -> se sucesso, apaga o vídeo enviado
+  processVideo      -> cria temp/<timestamp>/
+                    -> executa: ffmpeg -i <video> -vf fps=1 -y frame_%04d.png
+                    -> lista os PNGs gerados
+                    -> createZipFile() gera outputs/frames_<timestamp>.zip
+                    -> remove temp/<timestamp>/ (defer)
+  createZipFile /
+  addFileToZip      -> cria o ZIP com compressão Deflate, só o nome base de
+                       cada frame
+  handleDownload    -> verifica existência e devolve o arquivo como
+                       application/zip
+  handleStatus      -> glob outputs/*.zip e monta a listagem
+  getHTMLForm       -> retorna a página HTML (formulário, loading, resultado e
+                       lista de arquivos, atualizada via /api/status)
+
+  Tipos definidos:
+    - VideoRequest     (video_path, output_dir) -> NÃO é utilizado em lugar
+                                                   nenhum (código morto)
+    - ProcessingResult (resposta JSON padrão)
+
+
+6. DOCKERFILE
+--------------------------------------------------------------------------------
+  FROM golang:1.21-alpine -> apk add ffmpeg -> COPY . . -> go mod tidy
+  -> mkdir uploads outputs temp -> EXPOSE 8080 -> CMD go run main.go
+
+  Problemas (intencionais, segundo o próprio comentário do arquivo):
+    - Sem multi-stage build: a imagem final carrega todo o toolchain Go
+      (imagem grande, maior superfície de ataque).
+    - "go run" em produção: compila a cada inicialização do container.
+    - "go mod tidy" durante o build pode alterar dependências; o correto é
+      "go mod download" com go.mod/go.sum versionados.
+    - "COPY . ." sem .dockerignore: copia .idea/, __MACOSX/, uploads/ etc.
+    - Camadas mal ordenadas: qualquer alteração de código invalida o cache
+      das dependências.
+    - Executa como root; sem USER, HEALTHCHECK ou volumes para os dados.
+    - Imagem base com versão do Go desatualizada.
+
+
+7. PROBLEMAS E PONTOS DE ATENÇÃO NO CÓDIGO
+--------------------------------------------------------------------------------
+ 7.1 Arquitetura / Escalabilidade
+   - Processamento síncrono dentro da requisição HTTP: vídeos grandes podem
+     estourar timeouts de cliente/proxy e prendem a conexão.
+   - Sem fila/mensageria nem workers: não há como escalar o processamento
+     separadamente nem reprocessar em caso de falha.
+   - Estado em disco local (uploads/outputs/temp): impede rodar várias
+     réplicas; os dados se perdem ao recriar o container.
+   - Monolito em arquivo único, sem separação de camadas (handlers, serviço,
+     armazenamento) - difícil de testar e manter.
+   - Não há persistência do status dos processamentos (o "status" é apenas
+     uma listagem de arquivos no disco); não há conceito de usuário.
+
+ 7.2 Concorrência / Corretude
+   - Colisão de nomes: o identificador é um timestamp com resolução de
+     segundos. Dois uploads no mesmo segundo compartilham temp/<timestamp>/ e
+     o mesmo frames_<timestamp>.zip -> frames misturados, ZIP sobrescrito, e
+     o defer RemoveAll de um apaga os frames do outro. Usar UUID.
+   - Erro do zipWriter.Close() é ignorado (está num defer): um ZIP
+     corrompido/incompleto pode ser reportado como sucesso.
+   - Erros de os.MkdirAll e os.Remove são ignorados.
+   - O arquivo de upload continua aberto (defer out.Close) enquanto o ffmpeg
+     roda e quando os.Remove é chamado; no Windows a remoção falha.
+   - Se o processamento falha, o vídeo permanece em uploads/ para sempre (sem
+     limpeza) e fica publicamente acessível via /uploads.
+   - Mensagem de erro de extensão cita só "mp4, avi, mov, mkv", mas o código
+     aceita também wmv, flv e webm (inconsistência).
+   - Validação apenas pela extensão do nome do arquivo, não pelo conteúdo
+     (MIME/magic bytes).
+   - Campo "images" retorna nomes de frames que já foram apagados (temp é
+     removido) - informação sem utilidade para o cliente.
+   - O exec do ffmpeg não tem timeout/context: um vídeo problemático pode
+     travar a requisição indefinidamente.
+
+ 7.3 Segurança
+   - Nenhuma autenticação/autorização: qualquer pessoa envia vídeos, lista e
+     baixa os ZIPs de todos.
+   - CORS liberado para qualquer origem ("*").
+   - Sem limite de tamanho de upload (risco de DoS por disco/CPU) e sem
+     rate limiting.
+   - /uploads e /outputs expostos como diretórios estáticos.
+   - handleDownload usa o parâmetro da URL direto no caminho, sem validar o
+     nome (filepath.Join limpa o caminho e o Gin não aceita "/" no parâmetro,
+     o que reduz o risco, mas o ideal é validar o padrão do nome esperado).
+     O nome também vai sem aspas/escape no header Content-Disposition.
+   - Front-end usa innerHTML com conteúdo vindo do servidor; a mensagem de
+     erro do ffmpeg inclui o nome do arquivo enviado pelo usuário -> possível
+     XSS refletido. Usar textContent.
+   - Mensagens de erro expõem detalhes internos (saída completa do ffmpeg).
+   - Container roda como root; dependências com CVEs conhecidas.
+
+ 7.4 Qualidade / Operação
+   - Nenhum teste automatizado.
+   - Logs com fmt.Println/Printf (não estruturados), com emojis.
+   - Configurações hard-coded (porta, diretórios, fps).
+   - Sem health check, métricas ou tracing.
+   - Sem graceful shutdown.
+   - Gin em modo debug por padrão (gin.Default() sem GIN_MODE=release).
+   - Tipo VideoRequest não utilizado.
+   - HTML/JS embutido em string Go (difícil manutenção; poderia usar
+     embed.FS ou um front-end separado).
+   - Configuração do IntelliJ (.idea) está como projeto Java e a pasta
+     __MACOSX é lixo - ambos não deveriam ser versionados.
+
+
+8. COMO EXECUTAR (estado atual)
+--------------------------------------------------------------------------------
+  Local (requer Go 1.21+ e ffmpeg no PATH):
+      go mod download
+      go run main.go
+      -> http://localhost:8080
+
+  Docker:
+      docker build -t video-processor .
+      docker run -p 8080:8080 video-processor
+
+  Observação: nesta máquina não foram encontrados "go" nem "ffmpeg" no PATH
+  (apenas Docker), então o caminho mais simples para rodar é via Docker. A
+  aplicação não foi executada durante esta análise; a análise é estática.
+
+
+9. SUGESTÕES DE EVOLUÇÃO (priorizadas)
+--------------------------------------------------------------------------------
+  1) Corrigir bugs rápidos: ID único (UUID) por processamento, tratar erro do
+     Close do ZIP, timeout no ffmpeg (exec.CommandContext), limite de tamanho
+     de upload, limpeza de uploads em caso de falha, textContent no front-end,
+     remover rotas estáticas /uploads e /outputs, remover VideoRequest.
+  2) Reorganizar o código em camadas/pacotes (ex.: cmd/, internal/handler,
+     internal/service, internal/storage, internal/processor) com interfaces
+     para permitir testes unitários (mock do ffmpeg e do storage).
+  3) Processamento assíncrono: API recebe o vídeo, grava em storage (ex.: S3/
+     MinIO), publica uma mensagem numa fila (ex.: SQS/RabbitMQ/Kafka) e
+     retorna 202 + ID; workers consomem a fila e processam em paralelo, com
+     retry e dead-letter queue.
+  4) Persistir o status de cada processamento (ex.: PostgreSQL/DynamoDB/Redis):
+     pendente, processando, concluído, erro - com endpoint de consulta por ID
+     e listagem por usuário.
+  5) Autenticação (ex.: JWT/Cognito/Keycloak) e associação vídeos <-> usuário;
+     restringir CORS.
+  6) Notificação ao usuário em caso de erro (ex.: e-mail via SES/SMTP).
+  7) Dockerfile multi-stage (build com golang, runtime alpine/distroless com
+     ffmpeg), usuário não-root, .dockerignore, healthcheck; docker-compose
+     com dependências (fila, banco, storage).
+  8) Testes (unitários e de integração) e pipeline CI/CD (build, lint,
+     testes, govulncheck/Trivy, build/push da imagem, deploy - ex.: Kubernetes
+     com HPA para os workers).
+  9) Observabilidade: logs estruturados (slog), métricas (Prometheus),
+     /health e /ready, graceful shutdown, configuração por variáveis de
+     ambiente.
+ 10) Atualizar Go e dependências; adicionar README, .gitignore, iniciar
+     repositório git; remover __MACOSX e reconfigurar .idea para Go.
+
+================================================================================
