@@ -22,7 +22,8 @@ Monorepo Go, um único `go.mod` (módulo: `github.com/<usuario>/fiapx` — pergu
 Pacotes em `internal/`:
 - `config`
 - `auth`
-- `video` (domínio + serviço + handlers)
+- `video` (domínio + serviço)
+- `httpapi` (roteador Gin, middlewares e handlers HTTP da api)
 - `storage` (interface `Storage`; implementação em volume local)
 - `queue` (RabbitMQ)
 - `processor` (interface `FrameExtractor`; implementação ffmpeg)

@@ -15,7 +15,10 @@ import (
 	"github.com/AuroNet0/fiapx/internal/config"
 	"github.com/AuroNet0/fiapx/internal/httpapi"
 	"github.com/AuroNet0/fiapx/internal/observability"
+	"github.com/AuroNet0/fiapx/internal/queue"
 	"github.com/AuroNet0/fiapx/internal/repository"
+	"github.com/AuroNet0/fiapx/internal/storage"
+	"github.com/AuroNet0/fiapx/internal/video"
 )
 
 const serviceName = "api"
@@ -55,6 +58,21 @@ func run() error {
 	defer pool.Close()
 	log.Info("conectado ao banco")
 
+	publisher, err := queue.NewPublisher(ctx, cfg.RabbitMQ.URL, queue.DefaultConnectOptions, log)
+	if err != nil {
+		return err
+	}
+	defer func() {
+		if err := publisher.Close(); err != nil {
+			log.Warn("fechar conexão com o RabbitMQ", "error", err)
+		}
+	}()
+
+	files, err := storage.NewLocal(cfg.Storage.DataDir)
+	if err != nil {
+		return err
+	}
+
 	jwtManager, err := auth.NewJWTManager(cfg.JWT.Secret, cfg.JWT.TTL, nil)
 	if err != nil {
 		return err
@@ -64,11 +82,20 @@ func run() error {
 		return err
 	}
 
+	videoService, err := video.NewService(repository.NewVideoRepository(pool), files, publisher, log)
+	if err != nil {
+		return err
+	}
+
 	router, err := httpapi.NewRouter(httpapi.Deps{
-		Log:       log,
-		Auth:      authService,
-		Validator: jwtManager,
-		DB:        pool,
+		Log:            log,
+		Auth:           authService,
+		Validator:      jwtManager,
+		Videos:         videoService,
+		DB:             pool,
+		Queue:          publisher,
+		MaxUploadBytes: cfg.HTTP.MaxUploadBytes,
+		UploadTimeout:  cfg.HTTP.UploadTimeout,
 	})
 	if err != nil {
 		return err

@@ -25,6 +25,7 @@ go.work.sum
 /outputs/
 /temp/
 /tmp/
+/samples/
 
 # IDEs e sistema operacional
 .idea/

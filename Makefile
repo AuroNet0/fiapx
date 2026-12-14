@@ -12,7 +12,7 @@ else
   GO_RUN :=
 endif
 
-.PHONY: help up down logs ps test lint reset
+.PHONY: help up down logs ps test lint reset samples
 
 help: ## Lista os alvos disponíveis
 	@grep -E '^[a-z]+:.*## ' $(MAKEFILE_LIST) | awk -F':.*## ' '{printf "  %-8s %s\n", $$1, $$2}'
@@ -37,3 +37,6 @@ lint: ## go vet + verificação de formatação (gofmt)
 
 reset: ## Derruba o ambiente e APAGA os volumes (banco, filas, vídeos)
 	$(COMPOSE) down -v
+
+samples: ## Gera vídeos de teste em samples/ (usa a imagem do worker)
+	sh scripts/sample-videos.sh

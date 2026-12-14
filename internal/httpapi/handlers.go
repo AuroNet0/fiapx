@@ -20,10 +20,12 @@ func (h *handlers) healthz(c *gin.Context) {
 func (h *handlers) readyz(c *gin.Context) {
 	ctx, cancel := context.WithTimeout(c.Request.Context(), readyTimeout)
 	defer cancel()
-	if err := h.db.Ping(ctx); err != nil {
-		h.log.Warn("readyz: banco indisponível", "error", err)
-		writeError(c, http.StatusServiceUnavailable, "banco de dados indisponível")
-		return
+	for _, chk := range h.checks {
+		if err := chk.p.Ping(ctx); err != nil {
+			h.log.Warn("readyz: dependência indisponível", "dependency", chk.name, "error", err)
+			writeError(c, http.StatusServiceUnavailable, chk.name+" indisponível")
+			return
+		}
 	}
 	c.JSON(http.StatusOK, gin.H{"status": "ok"})
 }

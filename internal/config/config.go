@@ -27,6 +27,11 @@ type Config struct {
 // HTTPConfig configura o servidor HTTP da api.
 type HTTPConfig struct {
 	Port int
+	// MaxUploadBytes é o tamanho máximo de um vídeo enviado.
+	MaxUploadBytes int64
+	// UploadTimeout é o prazo de leitura/escrita estendido só para as
+	// requisições de upload e download.
+	UploadTimeout time.Duration
 }
 
 // DatabaseConfig configura a conexão com o PostgreSQL.
@@ -75,6 +80,8 @@ type SMTPConfig struct {
 const (
 	DefaultLogLevel          = "info"
 	DefaultHTTPPort          = 8080
+	DefaultMaxUploadBytes    = 500 << 20 // 500 MB
+	DefaultUploadTimeout     = 15 * time.Minute
 	DefaultDatabaseURL       = "postgres://fiapx:fiapx@localhost:5432/fiapx?sslmode=disable"
 	DefaultRabbitMQURL       = "amqp://guest:guest@localhost:5672/"
 	DefaultDataDir           = "./data"
@@ -104,7 +111,9 @@ func load(lookup lookupFunc) (Config, error) {
 	cfg := Config{
 		LogLevel: r.string("LOG_LEVEL", DefaultLogLevel),
 		HTTP: HTTPConfig{
-			Port: r.int("HTTP_PORT", DefaultHTTPPort),
+			Port:           r.int("HTTP_PORT", DefaultHTTPPort),
+			MaxUploadBytes: r.int64("MAX_UPLOAD_BYTES", DefaultMaxUploadBytes),
+			UploadTimeout:  r.duration("UPLOAD_TIMEOUT", DefaultUploadTimeout),
 		},
 		Database: DatabaseConfig{
 			URL: r.string("DATABASE_URL", DefaultDatabaseURL),
@@ -153,6 +162,12 @@ func (c Config) validate() error {
 	}
 	if !validPort(c.HTTP.Port) {
 		errs = append(errs, fmt.Errorf("HTTP_PORT fora do intervalo 1-65535: %d", c.HTTP.Port))
+	}
+	if c.HTTP.MaxUploadBytes <= 0 {
+		errs = append(errs, fmt.Errorf("MAX_UPLOAD_BYTES deve ser maior que zero: %d", c.HTTP.MaxUploadBytes))
+	}
+	if c.HTTP.UploadTimeout <= 0 {
+		errs = append(errs, fmt.Errorf("UPLOAD_TIMEOUT deve ser maior que zero: %s", c.HTTP.UploadTimeout))
 	}
 	if !validPort(c.SMTP.Port) {
 		errs = append(errs, fmt.Errorf("SMTP_PORT fora do intervalo 1-65535: %d", c.SMTP.Port))
@@ -215,6 +230,19 @@ func (r *reader) int(key string, def int) int {
 		return def
 	}
 	n, err := strconv.Atoi(v)
+	if err != nil {
+		r.errs = append(r.errs, fmt.Errorf("%s deve ser um número inteiro: %q", key, v))
+		return def
+	}
+	return n
+}
+
+func (r *reader) int64(key string, def int64) int64 {
+	v, ok := r.raw(key)
+	if !ok {
+		return def
+	}
+	n, err := strconv.ParseInt(v, 10, 64)
 	if err != nil {
 		r.errs = append(r.errs, fmt.Errorf("%s deve ser um número inteiro: %q", key, v))
 		return def

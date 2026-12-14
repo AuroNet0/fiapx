@@ -52,18 +52,39 @@ func (f fakePinger) Ping(context.Context) error { return f.err }
 type testEnv struct {
 	router *gin.Engine
 	auth   *fakeAuth
+	videos *fakeVideos
 	logs   *bytes.Buffer
+}
+
+// newEnvDeps monta o roteador com fakes; mutate ajusta as dependências.
+func newEnvDeps(t *testing.T, mutate func(*Deps)) testEnv {
+	t.Helper()
+	logs := &bytes.Buffer{}
+	d := Deps{
+		Log:            slog.New(slog.NewJSONHandler(logs, &slog.HandlerOptions{Level: slog.LevelDebug})),
+		Auth:           &fakeAuth{},
+		Validator:      fakeValidator{err: auth.ErrInvalidToken},
+		Videos:         &fakeVideos{},
+		DB:             fakePinger{},
+		Queue:          fakePinger{},
+		MaxUploadBytes: 1 << 20,
+		UploadTimeout:  time.Minute,
+	}
+	if mutate != nil {
+		mutate(&d)
+	}
+	r, err := NewRouter(d)
+	if err != nil {
+		t.Fatal(err)
+	}
+	a, _ := d.Auth.(*fakeAuth)
+	v, _ := d.Videos.(*fakeVideos)
+	return testEnv{router: r, auth: a, videos: v, logs: logs}
 }
 
 func newEnv(t *testing.T, a *fakeAuth, v fakeValidator, db fakePinger) testEnv {
 	t.Helper()
-	logs := &bytes.Buffer{}
-	log := slog.New(slog.NewJSONHandler(logs, &slog.HandlerOptions{Level: slog.LevelDebug}))
-	r, err := NewRouter(Deps{Log: log, Auth: a, Validator: v, DB: db})
-	if err != nil {
-		t.Fatal(err)
-	}
-	return testEnv{router: r, auth: a, logs: logs}
+	return newEnvDeps(t, func(d *Deps) { d.Auth, d.Validator, d.DB = a, v, db })
 }
 
 func defaultEnv(t *testing.T) testEnv {
@@ -110,6 +131,23 @@ func assertError(t *testing.T, w *httptest.ResponseRecorder, status int) {
 func TestNewRouterValidation(t *testing.T) {
 	if _, err := NewRouter(Deps{}); err == nil {
 		t.Error("NewRouter() sem dependências deveria falhar")
+	}
+	ok := Deps{
+		Log: slog.Default(), Auth: &fakeAuth{}, Validator: fakeValidator{}, Videos: &fakeVideos{},
+		DB: fakePinger{}, Queue: fakePinger{}, MaxUploadBytes: 1, UploadTimeout: time.Second,
+	}
+	noLimit := ok
+	noLimit.MaxUploadBytes = 0
+	if _, err := NewRouter(noLimit); err == nil {
+		t.Error("MaxUploadBytes zero deveria falhar")
+	}
+	noTimeout := ok
+	noTimeout.UploadTimeout = 0
+	if _, err := NewRouter(noTimeout); err == nil {
+		t.Error("UploadTimeout zero deveria falhar")
+	}
+	if _, err := NewRouter(ok); err != nil {
+		t.Errorf("dependências completas: %v", err)
 	}
 }
 

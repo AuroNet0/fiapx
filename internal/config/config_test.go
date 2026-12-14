@@ -26,6 +26,8 @@ func TestLoadDefaults(t *testing.T) {
 	}{
 		{"LogLevel", cfg.LogLevel, DefaultLogLevel},
 		{"HTTP.Port", cfg.HTTP.Port, DefaultHTTPPort},
+		{"HTTP.MaxUploadBytes", cfg.HTTP.MaxUploadBytes, int64(DefaultMaxUploadBytes)},
+		{"HTTP.UploadTimeout", cfg.HTTP.UploadTimeout, DefaultUploadTimeout},
 		{"Database.URL", cfg.Database.URL, DefaultDatabaseURL},
 		{"RabbitMQ.URL", cfg.RabbitMQ.URL, DefaultRabbitMQURL},
 		{"Storage.DataDir", cfg.Storage.DataDir, DefaultDataDir},
@@ -65,6 +67,8 @@ func TestLoadFromEnv(t *testing.T) {
 	env := map[string]string{
 		"LOG_LEVEL":          "debug",
 		"HTTP_PORT":          "9090",
+		"MAX_UPLOAD_BYTES":   "1048576",
+		"UPLOAD_TIMEOUT":     "5m",
 		"DATABASE_URL":       "postgres://u:p@db:5432/x",
 		"RABBITMQ_URL":       "amqp://u:p@mq:5672/",
 		"DATA_DIR":           "/data",
@@ -88,7 +92,7 @@ func TestLoadFromEnv(t *testing.T) {
 
 	want := Config{
 		LogLevel:  "debug",
-		HTTP:      HTTPConfig{Port: 9090},
+		HTTP:      HTTPConfig{Port: 9090, MaxUploadBytes: 1 << 20, UploadTimeout: 5 * time.Minute},
 		Database:  DatabaseConfig{URL: "postgres://u:p@db:5432/x"},
 		RabbitMQ:  RabbitMQConfig{URL: "amqp://u:p@mq:5672/"},
 		Storage:   StorageConfig{DataDir: "/data"},
@@ -130,6 +134,9 @@ func TestLoadInvalidValues(t *testing.T) {
 		{"concorrência negativa", map[string]string{"WORKER_CONCURRENCY": "-2"}, "WORKER_CONCURRENCY deve ser maior que zero"},
 		{"jwt ttl zero", map[string]string{"JWT_TTL": "0s"}, "JWT_TTL deve ser maior que zero"},
 		{"log level inválido", map[string]string{"LOG_LEVEL": "verbose"}, "LOG_LEVEL inválido"},
+		{"upload máximo não numérico", map[string]string{"MAX_UPLOAD_BYTES": "500MB"}, "MAX_UPLOAD_BYTES deve ser um número inteiro"},
+		{"upload máximo zero", map[string]string{"MAX_UPLOAD_BYTES": "0"}, "MAX_UPLOAD_BYTES deve ser maior que zero"},
+		{"upload timeout zero", map[string]string{"UPLOAD_TIMEOUT": "0s"}, "UPLOAD_TIMEOUT deve ser maior que zero"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

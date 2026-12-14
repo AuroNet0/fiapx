@@ -1,11 +1,13 @@
-// Package httpapi monta o servidor HTTP da api: roteador Gin, middlewares,
-// handlers de saúde e de autenticação.
+// Package httpapi monta o servidor HTTP da api: roteador Gin, middlewares e
+// handlers (saúde, autenticação e vídeos).
 package httpapi
 
 import (
 	"context"
 	"errors"
 	"log/slog"
+	"net/http"
+	"time"
 
 	"github.com/gin-gonic/gin"
 
@@ -18,7 +20,7 @@ type AuthService interface {
 	Login(ctx context.Context, email, password string) (auth.Token, error)
 }
 
-// Pinger verifica se uma dependência (o banco) está respondendo.
+// Pinger verifica se uma dependência (banco, RabbitMQ) está respondendo.
 type Pinger interface {
 	Ping(ctx context.Context) error
 }
@@ -28,12 +30,21 @@ type Deps struct {
 	Log       *slog.Logger
 	Auth      AuthService
 	Validator auth.TokenValidator
+	Videos    VideoService
 	DB        Pinger
+	Queue     Pinger
+	// MaxUploadBytes é o tamanho máximo de um vídeo.
+	MaxUploadBytes int64
+	// UploadTimeout é o prazo estendido das requisições de upload/download.
+	UploadTimeout time.Duration
 }
 
 func (d Deps) validate() error {
-	if d.Log == nil || d.Auth == nil || d.Validator == nil || d.DB == nil {
+	if d.Log == nil || d.Auth == nil || d.Validator == nil || d.Videos == nil || d.DB == nil || d.Queue == nil {
 		return errors.New("httpapi: dependências nulas")
+	}
+	if d.MaxUploadBytes <= 0 || d.UploadTimeout <= 0 {
+		return errors.New("httpapi: limite de upload e timeout devem ser maiores que zero")
 	}
 	return nil
 }
@@ -51,11 +62,18 @@ func NewRouter(d Deps) (*gin.Engine, error) {
 		return nil, err
 	}
 	r.Use(requestLogger(d.Log), recovery(d.Log))
-	r.NoRoute(func(c *gin.Context) { writeError(c, 404, "rota não encontrada") })
+	r.NoRoute(func(c *gin.Context) { writeError(c, http.StatusNotFound, "rota não encontrada") })
 	r.HandleMethodNotAllowed = true
-	r.NoMethod(func(c *gin.Context) { writeError(c, 405, "método não permitido") })
+	r.NoMethod(func(c *gin.Context) { writeError(c, http.StatusMethodNotAllowed, "método não permitido") })
 
-	h := &handlers{log: d.Log, auth: d.Auth, db: d.DB}
+	h := &handlers{
+		log:           d.Log,
+		auth:          d.Auth,
+		videos:        d.Videos,
+		checks:        []check{{"banco de dados", d.DB}, {"RabbitMQ", d.Queue}},
+		maxUpload:     d.MaxUploadBytes,
+		uploadTimeout: d.UploadTimeout,
+	}
 
 	r.GET("/healthz", h.healthz)
 	r.GET("/readyz", h.readyz)
@@ -65,12 +83,24 @@ func NewRouter(d Deps) (*gin.Engine, error) {
 
 	protected := r.Group("/", auth.Middleware(d.Validator))
 	protected.GET("/me", h.me)
+	protected.POST("/videos", h.uploadVideo)
+	protected.GET("/videos", h.listVideos)
+	protected.GET("/videos/:id", h.getVideo)
+	protected.GET("/videos/:id/download", h.downloadVideo)
 
 	return r, nil
 }
 
+type check struct {
+	name string
+	p    Pinger
+}
+
 type handlers struct {
-	log  *slog.Logger
-	auth AuthService
-	db   Pinger
+	log           *slog.Logger
+	auth          AuthService
+	videos        VideoService
+	checks        []check
+	maxUpload     int64
+	uploadTimeout time.Duration
 }
