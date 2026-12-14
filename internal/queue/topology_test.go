@@ -5,6 +5,8 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+
+	"github.com/AuroNet0/fiapx/internal/config"
 )
 
 // TestTopologyMatchesDefinitions garante que as constantes do código batem
@@ -63,4 +65,37 @@ func TestTopologyMatchesDefinitions(t *testing.T) {
 			t.Errorf("binding %v não declarado", want)
 		}
 	}
+}
+
+// TestDeliveryLimitMatchesConfig garante que MAX_DELIVERY_ATTEMPTS (padrão) e o
+// x-delivery-limit da fila video.process andam juntos: limit = tentativas - 1.
+func TestDeliveryLimitMatchesConfig(t *testing.T) {
+	data, err := os.ReadFile(filepath.Join("..", "..", "deploy", "rabbitmq", "definitions.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var defs struct {
+		Queues []struct {
+			Name      string         `json:"name"`
+			Arguments map[string]any `json:"arguments"`
+		} `json:"queues"`
+	}
+	if err := json.Unmarshal(data, &defs); err != nil {
+		t.Fatal(err)
+	}
+	for _, q := range defs.Queues {
+		if q.Name != QueueProcess {
+			continue
+		}
+		limit, ok := q.Arguments["x-delivery-limit"].(float64)
+		if !ok {
+			t.Fatalf("%s sem x-delivery-limit numérico", QueueProcess)
+		}
+		if int(limit)+1 != config.DefaultMaxDeliveryAttempts {
+			t.Errorf("x-delivery-limit = %v, mas DefaultMaxDeliveryAttempts = %d (esperado limit = tentativas - 1)",
+				limit, config.DefaultMaxDeliveryAttempts)
+		}
+		return
+	}
+	t.Fatalf("fila %s não encontrada", QueueProcess)
 }

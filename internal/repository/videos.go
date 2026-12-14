@@ -154,3 +154,26 @@ func (r *VideoRepository) execOne(ctx context.Context, op, q string, args ...any
 	}
 	return nil
 }
+
+// GetWithOwnerEmail busca o vídeo e o e-mail do dono (JOIN users), usado pelo
+// worker para montar o evento video.failed. Inexistente: video.ErrNotFound.
+func (r *VideoRepository) GetWithOwnerEmail(ctx context.Context, id uuid.UUID) (video.Video, string, error) {
+	const q = `SELECT v.id, v.user_id, v.original_name, v.status, v.frame_count,
+	                  COALESCE(v.zip_path, ''), COALESCE(v.error_message, ''), v.attempts,
+	                  v.created_at, v.updated_at, u.email
+	           FROM videos v
+	           JOIN users u ON u.id = v.user_id
+	           WHERE v.id = $1`
+	var v video.Video
+	var status, email string
+	err := r.pool.QueryRow(ctx, q, id).Scan(&v.ID, &v.UserID, &v.OriginalName, &status, &v.FrameCount,
+		&v.ZipPath, &v.ErrorMessage, &v.Attempts, &v.CreatedAt, &v.UpdatedAt, &email)
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return video.Video{}, "", video.ErrNotFound
+		}
+		return video.Video{}, "", fmt.Errorf("buscar vídeo e dono: %w", err)
+	}
+	v.Status = video.Status(status)
+	return v, email, nil
+}

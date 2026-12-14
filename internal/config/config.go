@@ -59,6 +59,14 @@ type ProcessorConfig struct {
 // WorkerConfig configura o consumo da fila de processamento.
 type WorkerConfig struct {
 	Concurrency int
+	// MaxDeliveryAttempts é o total de entregas de um job (1 + novas tentativas).
+	// ATENÇÃO: anda junto com o x-delivery-limit da fila video.process em
+	// deploy/rabbitmq/definitions.json, que deve ser MaxDeliveryAttempts - 1
+	// (x-delivery-limit = 2 -> 3 entregas). O teste
+	// TestDeliveryLimitMatchesConfig (internal/queue) verifica isso.
+	MaxDeliveryAttempts int
+	// ShutdownTimeout é quanto o worker espera os jobs em andamento no SIGTERM.
+	ShutdownTimeout time.Duration
 }
 
 // JWTConfig configura a emissão e validação de tokens.
@@ -89,6 +97,10 @@ const (
 	DefaultFramesPerSecond   = 1
 	DefaultFFmpegTimeout     = 10 * time.Minute
 	DefaultWorkerConcurrency = 2
+	// DefaultMaxDeliveryAttempts anda junto com o x-delivery-limit (2) do
+	// definitions.json.
+	DefaultMaxDeliveryAttempts = 3
+	DefaultWorkerShutdown      = 30 * time.Second
 	// DevJWTSecret é o segredo usado no .env.example e no docker-compose,
 	// apenas para desenvolvimento local. JWT_SECRET não tem valor padrão.
 	DevJWTSecret    = "dev-secret-change-me"
@@ -130,7 +142,9 @@ func load(lookup lookupFunc) (Config, error) {
 			FFmpegTimeout:   r.duration("FFMPEG_TIMEOUT", DefaultFFmpegTimeout),
 		},
 		Worker: WorkerConfig{
-			Concurrency: r.int("WORKER_CONCURRENCY", DefaultWorkerConcurrency),
+			Concurrency:         r.int("WORKER_CONCURRENCY", DefaultWorkerConcurrency),
+			MaxDeliveryAttempts: r.int("MAX_DELIVERY_ATTEMPTS", DefaultMaxDeliveryAttempts),
+			ShutdownTimeout:     r.duration("WORKER_SHUTDOWN_TIMEOUT", DefaultWorkerShutdown),
 		},
 		JWT: JWTConfig{
 			Secret: r.string("JWT_SECRET", ""),
@@ -180,6 +194,12 @@ func (c Config) validate() error {
 	}
 	if c.Worker.Concurrency <= 0 {
 		errs = append(errs, fmt.Errorf("WORKER_CONCURRENCY deve ser maior que zero: %d", c.Worker.Concurrency))
+	}
+	if c.Worker.MaxDeliveryAttempts < 1 {
+		errs = append(errs, fmt.Errorf("MAX_DELIVERY_ATTEMPTS deve ser maior que zero: %d", c.Worker.MaxDeliveryAttempts))
+	}
+	if c.Worker.ShutdownTimeout <= 0 {
+		errs = append(errs, fmt.Errorf("WORKER_SHUTDOWN_TIMEOUT deve ser maior que zero: %s", c.Worker.ShutdownTimeout))
 	}
 	if c.JWT.TTL <= 0 {
 		errs = append(errs, fmt.Errorf("JWT_TTL deve ser maior que zero: %s", c.JWT.TTL))

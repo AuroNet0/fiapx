@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"os"
+	"strings"
 	"testing"
 	"time"
 
@@ -123,8 +124,21 @@ func TestVideoRepositoryIntegration(t *testing.T) {
 		}
 	})
 
+	t.Run("vídeo com e-mail do dono", func(t *testing.T) {
+		v, email, err := repo.GetWithOwnerEmail(ctx, ids[1])
+		if err != nil {
+			t.Fatal(err)
+		}
+		if v.ID != ids[1] || v.OriginalName != "b.mkv" || !strings.HasPrefix(email, "it-") {
+			t.Errorf("GetWithOwnerEmail = %+v, %q", v, email)
+		}
+	})
+
 	t.Run("inexistente", func(t *testing.T) {
 		missing := uuid.New()
+		if _, _, err := repo.GetWithOwnerEmail(ctx, missing); !errors.Is(err, video.ErrNotFound) {
+			t.Errorf("GetWithOwnerEmail: %v", err)
+		}
 		if _, err := repo.MarkProcessing(ctx, missing); !errors.Is(err, video.ErrNotFound) {
 			t.Errorf("MarkProcessing: %v", err)
 		}

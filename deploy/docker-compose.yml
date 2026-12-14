@@ -109,6 +109,9 @@ services:
     environment:
       <<: *app-env
       WORKER_CONCURRENCY: ${WORKER_CONCURRENCY:-2}
+      # Anda junto com o x-delivery-limit (2) de deploy/rabbitmq/definitions.json.
+      MAX_DELIVERY_ATTEMPTS: ${MAX_DELIVERY_ATTEMPTS:-3}
+      WORKER_SHUTDOWN_TIMEOUT: ${WORKER_SHUTDOWN_TIMEOUT:-30s}
       FRAMES_PER_SECOND: ${FRAMES_PER_SECOND:-1}
       FFMPEG_TIMEOUT: ${FFMPEG_TIMEOUT:-10m}
     volumes:
@@ -120,6 +123,9 @@ services:
         condition: service_healthy
     deploy:
       replicas: 2
+    # Maior que WORKER_SHUTDOWN_TIMEOUT: dá tempo de os jobs em andamento
+    # terminarem antes do SIGKILL.
+    stop_grace_period: 40s
     restart: unless-stopped
 
   notifier:

@@ -1,7 +1,6 @@
-// Comando worker: consome a fila video.process e extrai os frames dos vídeos.
-//
-// Etapa 1: apenas carrega a configuração, inicia o logger e aguarda o sinal de
-// encerramento. A lógica do serviço vem nas próximas etapas.
+// Comando worker: consome a fila video.process, extrai os frames dos vídeos
+// com ffmpeg, gera o ZIP e atualiza o status. Escala com WORKER_CONCURRENCY
+// (goroutines por instância) e com o número de réplicas.
 package main
 
 import (
@@ -9,10 +8,16 @@ import (
 	"fmt"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"syscall"
 
 	"github.com/AuroNet0/fiapx/internal/config"
 	"github.com/AuroNet0/fiapx/internal/observability"
+	"github.com/AuroNet0/fiapx/internal/processor"
+	"github.com/AuroNet0/fiapx/internal/queue"
+	"github.com/AuroNet0/fiapx/internal/repository"
+	"github.com/AuroNet0/fiapx/internal/storage"
+	"github.com/AuroNet0/fiapx/internal/worker"
 )
 
 const serviceName = "worker"
@@ -34,13 +39,71 @@ func run() error {
 	if err != nil {
 		return fmt.Errorf("criar logger: %w", err)
 	}
+	// Identifica a réplica nos logs (no compose, o hostname é o id do container).
+	if host, err := os.Hostname(); err == nil {
+		log = log.With("instance", host)
+	}
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
-	log.Info("serviço iniciado (placeholder)", "concurrency", cfg.Worker.Concurrency, "fps", cfg.Processor.FramesPerSecond, "ffmpeg_timeout", cfg.Processor.FFmpegTimeout.String())
+	pool, err := repository.Connect(ctx, cfg.Database.URL, repository.DefaultConnectOptions, log)
+	if err != nil {
+		return err
+	}
+	defer pool.Close()
 
-	<-ctx.Done()
+	files, err := storage.NewLocal(cfg.Storage.DataDir)
+	if err != nil {
+		return err
+	}
+
+	extractor, err := processor.NewFFmpegExtractor(cfg.Processor.FFmpegPath, cfg.Processor.FramesPerSecond, cfg.Processor.FFmpegTimeout, nil)
+	if err != nil {
+		return err
+	}
+	// Frames são temporários: ficam no disco local do container, não no volume.
+	proc, err := processor.New(extractor, filepath.Join(os.TempDir(), "fiapx-frames"))
+	if err != nil {
+		return err
+	}
+
+	publisher, err := queue.NewPublisher(ctx, cfg.RabbitMQ.URL, queue.DefaultConnectOptions, log)
+	if err != nil {
+		return err
+	}
+	defer func() {
+		if err := publisher.Close(); err != nil {
+			log.Warn("fechar publisher", "error", err)
+		}
+	}()
+
+	handler, err := worker.NewHandler(repository.NewVideoRepository(pool), proc, files, publisher, log, cfg.Worker.MaxDeliveryAttempts)
+	if err != nil {
+		return err
+	}
+
+	consumer, err := queue.NewConsumer(queue.ConsumerConfig{
+		URL:             cfg.RabbitMQ.URL,
+		Queue:           queue.QueueProcess,
+		Concurrency:     cfg.Worker.Concurrency,
+		ShutdownTimeout: cfg.Worker.ShutdownTimeout,
+		Name:            "fiapx-worker",
+	}, handler.Handle, log)
+	if err != nil {
+		return err
+	}
+
+	log.Info("worker iniciado",
+		"concurrency", cfg.Worker.Concurrency,
+		"max_attempts", cfg.Worker.MaxDeliveryAttempts,
+		"fps", cfg.Processor.FramesPerSecond,
+		"ffmpeg_timeout", cfg.Processor.FFmpegTimeout.String(),
+		"shutdown_timeout", cfg.Worker.ShutdownTimeout.String(),
+	)
+	if err := consumer.Run(ctx); err != nil {
+		return err
+	}
 	log.Info("serviço encerrado")
 	return nil
 }

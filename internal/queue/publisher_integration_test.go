@@ -67,10 +67,27 @@ func TestPublisherIntegration(t *testing.T) {
 		}
 	})
 
+	t.Run("publica o evento video.failed", func(t *testing.T) {
+		if err := ach.QueueBind(q.Name, RoutingKeyFailed, exchange, false, nil); err != nil {
+			t.Fatal(err)
+		}
+		ev := FailedMessage{VideoID: uuid.New(), UserEmail: "a@b.com", OriginalName: "v.mp4", Error: "falhou", FailedAt: time.Now()}
+		if err := p.PublishFailed(ctx, ev); err != nil {
+			t.Fatalf("PublishFailed() erro: %v", err)
+		}
+		d := getOne(t, ach, q.Name)
+		got, err := DecodeFailedMessage(d.Body)
+		if err != nil || got.VideoID != ev.VideoID || got.UserEmail != "a@b.com" || d.RoutingKey != RoutingKeyFailed {
+			t.Errorf("evento = %+v (rk %s), err %v", got, d.RoutingKey, err)
+		}
+	})
+
 	t.Run("mensagem sem fila de destino é erro", func(t *testing.T) {
-		p.routingKey = "sem.fila"
-		defer func() { p.routingKey = RoutingKeyProcess }()
-		if err := p.PublishProcess(ctx, uuid.New()); !errors.Is(err, ErrUnroutable) {
+		msg, err := NewProcessPublishing(uuid.New(), time.Now())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := p.publish(ctx, "sem.fila", msg); !errors.Is(err, ErrUnroutable) {
 			t.Errorf("erro = %v, esperado ErrUnroutable", err)
 		}
 	})

@@ -61,3 +61,56 @@ func DecodeProcessMessage(body []byte) (ProcessMessage, error) {
 	}
 	return m, nil
 }
+
+// FailedMessage é o evento publicado em video.failed quando um vídeo termina
+// em ERRO. Traz tudo que o notifier precisa, sem acessar o banco. Error é a
+// mensagem amigável ao usuário (nunca a saída técnica do ffmpeg).
+type FailedMessage struct {
+	VideoID      uuid.UUID `json:"video_id"`
+	UserEmail    string    `json:"user_email"`
+	OriginalName string    `json:"original_name"`
+	Error        string    `json:"error"`
+	FailedAt     time.Time `json:"failed_at"`
+}
+
+func (m FailedMessage) validate() error {
+	if m.VideoID == uuid.Nil {
+		return errors.New("queue: evento sem video_id")
+	}
+	if m.UserEmail == "" {
+		return errors.New("queue: evento sem user_email")
+	}
+	return nil
+}
+
+// NewFailedPublishing monta a mensagem AMQP do evento video.failed.
+func NewFailedPublishing(m FailedMessage) (amqp.Publishing, error) {
+	if err := m.validate(); err != nil {
+		return amqp.Publishing{}, err
+	}
+	m.FailedAt = m.FailedAt.UTC()
+	body, err := json.Marshal(m)
+	if err != nil {
+		return amqp.Publishing{}, fmt.Errorf("queue: serializar evento: %w", err)
+	}
+	return amqp.Publishing{
+		ContentType:  contentTypeJSON,
+		DeliveryMode: amqp.Persistent,
+		MessageId:    m.VideoID.String(),
+		Timestamp:    m.FailedAt,
+		Type:         QueueFailed,
+		Body:         body,
+	}, nil
+}
+
+// DecodeFailedMessage lê o corpo de um evento video.failed.
+func DecodeFailedMessage(body []byte) (FailedMessage, error) {
+	var m FailedMessage
+	if err := json.Unmarshal(body, &m); err != nil {
+		return FailedMessage{}, fmt.Errorf("queue: evento inválido: %w", err)
+	}
+	if err := m.validate(); err != nil {
+		return FailedMessage{}, err
+	}
+	return m, nil
+}

@@ -43,7 +43,6 @@ type Publisher struct {
 	log            *slog.Logger
 	confirmTimeout time.Duration
 	exchange       string
-	routingKey     string
 
 	mu      sync.Mutex
 	conn    *amqp.Connection
@@ -59,7 +58,6 @@ func NewPublisher(ctx context.Context, url string, opts ConnectOptions, log *slo
 		log:            log,
 		confirmTimeout: DefaultConfirmTimeout,
 		exchange:       ExchangeVideo,
-		routingKey:     RoutingKeyProcess,
 	}
 	if opts.Attempts < 1 {
 		opts.Attempts = 1
@@ -93,10 +91,19 @@ func (p *Publisher) PublishProcess(ctx context.Context, videoID uuid.UUID) error
 	if err != nil {
 		return err
 	}
-	return p.publish(ctx, msg)
+	return p.publish(ctx, RoutingKeyProcess, msg)
 }
 
-func (p *Publisher) publish(ctx context.Context, msg amqp.Publishing) error {
+// PublishFailed publica o evento video.failed (com confirmação do broker).
+func (p *Publisher) PublishFailed(ctx context.Context, m FailedMessage) error {
+	msg, err := NewFailedPublishing(m)
+	if err != nil {
+		return err
+	}
+	return p.publish(ctx, RoutingKeyFailed, msg)
+}
+
+func (p *Publisher) publish(ctx context.Context, routingKey string, msg amqp.Publishing) error {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 
@@ -109,7 +116,7 @@ func (p *Publisher) publish(ctx context.Context, msg amqp.Publishing) error {
 
 	// mandatory=true: se nenhuma fila estiver ligada à routing key, o broker
 	// devolve a mensagem (basic.return) antes do ack.
-	dc, err := p.ch.PublishWithDeferredConfirmWithContext(ctx, p.exchange, p.routingKey, true, false, msg)
+	dc, err := p.ch.PublishWithDeferredConfirmWithContext(ctx, p.exchange, routingKey, true, false, msg)
 	if err != nil {
 		p.resetLocked()
 		return fmt.Errorf("queue: publicar: %w", err)
