@@ -1,18 +1,21 @@
 // Comando api: API HTTP (cadastro/login, upload, listagem e download de vídeos).
-//
-// Etapa 1: apenas carrega a configuração, inicia o logger e aguarda o sinal de
-// encerramento. A lógica do serviço vem nas próximas etapas.
 package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"net"
 	"os"
 	"os/signal"
+	"strconv"
 	"syscall"
 
+	"github.com/AuroNet0/fiapx/internal/auth"
 	"github.com/AuroNet0/fiapx/internal/config"
+	"github.com/AuroNet0/fiapx/internal/httpapi"
 	"github.com/AuroNet0/fiapx/internal/observability"
+	"github.com/AuroNet0/fiapx/internal/repository"
 )
 
 const serviceName = "api"
@@ -35,15 +38,50 @@ func run() error {
 		return fmt.Errorf("criar logger: %w", err)
 	}
 
+	if cfg.JWT.Secret == "" {
+		return errors.New("JWT_SECRET não definido")
+	}
+	if cfg.UsesDevJWTSecret() {
+		log.Warn("JWT_SECRET está com o valor de desenvolvimento; defina outro valor fora do ambiente local")
+	}
+
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
-	log.Info("serviço iniciado (placeholder)", "http_port", cfg.HTTP.Port)
-	if cfg.UsesDefaultJWTSecret() {
-		log.Warn("JWT_SECRET está com o valor padrão de desenvolvimento; defina outro valor fora do ambiente local")
+	pool, err := repository.Connect(ctx, cfg.Database.URL, repository.DefaultConnectOptions, log)
+	if err != nil {
+		return err
+	}
+	defer pool.Close()
+	log.Info("conectado ao banco")
+
+	jwtManager, err := auth.NewJWTManager(cfg.JWT.Secret, cfg.JWT.TTL, nil)
+	if err != nil {
+		return err
+	}
+	authService, err := auth.NewService(repository.NewUserRepository(pool), jwtManager, 0)
+	if err != nil {
+		return err
 	}
 
-	<-ctx.Done()
+	router, err := httpapi.NewRouter(httpapi.Deps{
+		Log:       log,
+		Auth:      authService,
+		Validator: jwtManager,
+		DB:        pool,
+	})
+	if err != nil {
+		return err
+	}
+
+	addr := net.JoinHostPort("", strconv.Itoa(cfg.HTTP.Port))
+	ln, err := net.Listen("tcp", addr)
+	if err != nil {
+		return fmt.Errorf("abrir porta %s: %w", addr, err)
+	}
+	if err := httpapi.Serve(ctx, httpapi.NewServer(addr, router), ln, log); err != nil {
+		return err
+	}
 	log.Info("serviço encerrado")
 	return nil
 }

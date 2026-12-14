@@ -33,7 +33,7 @@ func TestLoadDefaults(t *testing.T) {
 		{"Processor.FramesPerSecond", cfg.Processor.FramesPerSecond, DefaultFramesPerSecond},
 		{"Processor.FFmpegTimeout", cfg.Processor.FFmpegTimeout, DefaultFFmpegTimeout},
 		{"Worker.Concurrency", cfg.Worker.Concurrency, DefaultWorkerConcurrency},
-		{"JWT.Secret", cfg.JWT.Secret, DefaultJWTSecret},
+		{"JWT.Secret", cfg.JWT.Secret, ""},
 		{"JWT.TTL", cfg.JWT.TTL, DefaultJWTTTL},
 		{"SMTP.Host", cfg.SMTP.Host, DefaultSMTPHost},
 		{"SMTP.Port", cfg.SMTP.Port, DefaultSMTPPort},
@@ -46,8 +46,18 @@ func TestLoadDefaults(t *testing.T) {
 			t.Errorf("%s = %v, esperado %v", c.name, c.got, c.want)
 		}
 	}
-	if !cfg.UsesDefaultJWTSecret() {
-		t.Error("UsesDefaultJWTSecret() = false, esperado true")
+	if cfg.UsesDevJWTSecret() {
+		t.Error("UsesDevJWTSecret() = true sem JWT_SECRET definido")
+	}
+}
+
+func TestUsesDevJWTSecret(t *testing.T) {
+	cfg, err := load(envLookup(map[string]string{"JWT_SECRET": DevJWTSecret}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !cfg.UsesDevJWTSecret() {
+		t.Error("UsesDevJWTSecret() = false, esperado true")
 	}
 }
 
@@ -90,8 +100,8 @@ func TestLoadFromEnv(t *testing.T) {
 	if cfg != want {
 		t.Errorf("load() =\n%+v\nesperado\n%+v", cfg, want)
 	}
-	if cfg.UsesDefaultJWTSecret() {
-		t.Error("UsesDefaultJWTSecret() = true, esperado false")
+	if cfg.UsesDevJWTSecret() {
+		t.Error("UsesDevJWTSecret() = true, esperado false")
 	}
 }
 

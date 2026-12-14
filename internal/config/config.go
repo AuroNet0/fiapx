@@ -82,11 +82,13 @@ const (
 	DefaultFramesPerSecond   = 1
 	DefaultFFmpegTimeout     = 10 * time.Minute
 	DefaultWorkerConcurrency = 2
-	DefaultJWTSecret         = "dev-secret-change-me"
-	DefaultJWTTTL            = 24 * time.Hour
-	DefaultSMTPHost          = "localhost"
-	DefaultSMTPPort          = 1025
-	DefaultSMTPFrom          = "FIAP X <noreply@fiapx.local>"
+	// DevJWTSecret é o segredo usado no .env.example e no docker-compose,
+	// apenas para desenvolvimento local. JWT_SECRET não tem valor padrão.
+	DevJWTSecret    = "dev-secret-change-me"
+	DefaultJWTTTL   = 24 * time.Hour
+	DefaultSMTPHost = "localhost"
+	DefaultSMTPPort = 1025
+	DefaultSMTPFrom = "FIAP X <noreply@fiapx.local>"
 )
 
 // Load lê a configuração das variáveis de ambiente do processo.
@@ -122,7 +124,7 @@ func load(lookup lookupFunc) (Config, error) {
 			Concurrency: r.int("WORKER_CONCURRENCY", DefaultWorkerConcurrency),
 		},
 		JWT: JWTConfig{
-			Secret: r.string("JWT_SECRET", DefaultJWTSecret),
+			Secret: r.string("JWT_SECRET", ""),
 			TTL:    r.duration("JWT_TTL", DefaultJWTTTL),
 		},
 		SMTP: SMTPConfig{
@@ -171,9 +173,9 @@ func (c Config) validate() error {
 	return errors.Join(errs...)
 }
 
-// UsesDefaultJWTSecret indica se o segredo JWT ainda é o valor de desenvolvimento.
-func (c Config) UsesDefaultJWTSecret() bool {
-	return c.JWT.Secret == DefaultJWTSecret
+// UsesDevJWTSecret indica se o segredo JWT é o valor de desenvolvimento.
+func (c Config) UsesDevJWTSecret() bool {
+	return c.JWT.Secret == DevJWTSecret
 }
 
 func validPort(p int) bool {
