@@ -1,0 +1,146 @@
+# Ambiente local completo do FIAP X.
+#   docker compose -f deploy/docker-compose.yml up -d --build   (ou: make up)
+#
+# Interfaces:
+#   API ................ http://localhost:8080
+#   RabbitMQ management  http://localhost:15672  (fiapx / fiapx)
+#   Mailpit ............ http://localhost:8025
+#   PostgreSQL ......... localhost:5432          (fiapx / fiapx, banco fiapx)
+# AMQP (5672) e SMTP (1025) também são publicados, para rodar os serviços Go
+# fora do Docker com os valores padrão do .env.example.
+#
+# Credenciais abaixo são apenas para desenvolvimento local.
+
+name: fiapx
+
+x-app-env: &app-env
+  LOG_LEVEL: ${LOG_LEVEL:-info}
+  DATABASE_URL: postgres://fiapx:fiapx@postgres:5432/fiapx?sslmode=disable
+  RABBITMQ_URL: amqp://fiapx:fiapx@rabbitmq:5672/
+  DATA_DIR: /data
+
+services:
+  postgres:
+    image: postgres:19-alpine
+    environment:
+      POSTGRES_USER: fiapx
+      POSTGRES_PASSWORD: fiapx
+      POSTGRES_DB: fiapx
+    ports:
+      - "5432:5432"
+    volumes:
+      # A partir do Postgres 18 o volume deve ser montado em /var/lib/postgresql.
+      - pgdata:/var/lib/postgresql
+      # Executado só na primeira inicialização (volume vazio).
+      - ./migrations:/docker-entrypoint-initdb.d:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U fiapx -d fiapx"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+      start_period: 10s
+    restart: unless-stopped
+
+  rabbitmq:
+    image: rabbitmq:4.4-management-alpine
+    hostname: rabbitmq # o nome do nó (e os dados no volume) dependem do hostname
+    ports:
+      - "5672:5672"
+      - "15672:15672"
+    volumes:
+      - rabbitmqdata:/var/lib/rabbitmq
+      - ./rabbitmq/rabbitmq.conf:/etc/rabbitmq/rabbitmq.conf:ro
+      - ./rabbitmq/definitions.json:/etc/rabbitmq/definitions.json:ro
+    healthcheck:
+      test: ["CMD-SHELL", "rabbitmq-diagnostics -q check_running && rabbitmq-diagnostics -q check_port_connectivity"]
+      interval: 10s
+      timeout: 10s
+      retries: 10
+      start_period: 20s
+    restart: unless-stopped
+
+  mailpit:
+    image: axllent/mailpit:v1.35
+    ports:
+      - "8025:8025"
+      - "1025:1025"
+    environment:
+      MP_DATABASE: /data/mailpit.db
+    volumes:
+      - mailpitdata:/data
+    healthcheck:
+      test: ["CMD", "/mailpit", "readyz"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 5s
+    restart: unless-stopped
+
+  api:
+    build:
+      context: ..
+      dockerfile: Dockerfile
+      target: api
+    image: fiapx-api:local
+    environment:
+      <<: *app-env
+      HTTP_PORT: 8080
+      JWT_SECRET: ${JWT_SECRET:-dev-secret-change-me}
+      JWT_TTL: ${JWT_TTL:-24h}
+    ports:
+      - "8080:8080"
+    volumes:
+      - videodata:/data
+    depends_on:
+      postgres:
+        condition: service_healthy
+      rabbitmq:
+        condition: service_healthy
+    restart: unless-stopped
+
+  worker:
+    build:
+      context: ..
+      dockerfile: Dockerfile
+      target: worker
+    image: fiapx-worker:local
+    environment:
+      <<: *app-env
+      WORKER_CONCURRENCY: ${WORKER_CONCURRENCY:-2}
+      FRAMES_PER_SECOND: ${FRAMES_PER_SECOND:-1}
+      FFMPEG_TIMEOUT: ${FFMPEG_TIMEOUT:-10m}
+    volumes:
+      - videodata:/data
+    depends_on:
+      postgres:
+        condition: service_healthy
+      rabbitmq:
+        condition: service_healthy
+    deploy:
+      replicas: 2
+    restart: unless-stopped
+
+  notifier:
+    build:
+      context: ..
+      dockerfile: Dockerfile
+      target: notifier
+    image: fiapx-notifier:local
+    environment:
+      LOG_LEVEL: ${LOG_LEVEL:-info}
+      RABBITMQ_URL: amqp://fiapx:fiapx@rabbitmq:5672/
+      SMTP_HOST: mailpit
+      SMTP_PORT: 1025
+      SMTP_FROM: ${SMTP_FROM:-FIAP X <noreply@fiapx.local>}
+    depends_on:
+      rabbitmq:
+        condition: service_healthy
+      mailpit:
+        condition: service_healthy
+    restart: unless-stopped
+
+volumes:
+  pgdata:
+  rabbitmqdata:
+  mailpitdata:
+  videodata:

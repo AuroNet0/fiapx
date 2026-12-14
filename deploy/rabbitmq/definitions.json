@@ -1,0 +1,96 @@
+{
+  "users": [
+    {
+      "name": "fiapx",
+      "password_hash": "XYfN14+s0QMuCFsnsDrGZnkbAnHBtY21VeDbShSji58Ophpp",
+      "hashing_algorithm": "rabbit_password_hashing_sha256",
+      "tags": ["administrator"],
+      "limits": {}
+    }
+  ],
+  "vhosts": [
+    { "name": "/" }
+  ],
+  "permissions": [
+    {
+      "user": "fiapx",
+      "vhost": "/",
+      "configure": ".*",
+      "write": ".*",
+      "read": ".*"
+    }
+  ],
+  "exchanges": [
+    {
+      "name": "video",
+      "vhost": "/",
+      "type": "direct",
+      "durable": true,
+      "auto_delete": false,
+      "internal": false,
+      "arguments": {}
+    },
+    {
+      "name": "video.dlx",
+      "vhost": "/",
+      "type": "direct",
+      "durable": true,
+      "auto_delete": false,
+      "internal": false,
+      "arguments": {}
+    }
+  ],
+  "queues": [
+    {
+      "name": "video.process",
+      "vhost": "/",
+      "durable": true,
+      "auto_delete": false,
+      "arguments": {
+        "x-queue-type": "quorum",
+        "x-delivery-limit": 2,
+        "x-dead-letter-exchange": "video.dlx"
+      }
+    },
+    {
+      "name": "video.process.dlq",
+      "vhost": "/",
+      "durable": true,
+      "auto_delete": false,
+      "arguments": {}
+    },
+    {
+      "name": "video.failed",
+      "vhost": "/",
+      "durable": true,
+      "auto_delete": false,
+      "arguments": {}
+    }
+  ],
+  "bindings": [
+    {
+      "source": "video",
+      "vhost": "/",
+      "destination": "video.process",
+      "destination_type": "queue",
+      "routing_key": "video.process",
+      "arguments": {}
+    },
+    {
+      "source": "video",
+      "vhost": "/",
+      "destination": "video.failed",
+      "destination_type": "queue",
+      "routing_key": "video.failed",
+      "arguments": {}
+    },
+    {
+      "source": "video.dlx",
+      "vhost": "/",
+      "destination": "video.process.dlq",
+      "destination_type": "queue",
+      "routing_key": "video.process",
+      "arguments": {}
+    }
+  ]
+}

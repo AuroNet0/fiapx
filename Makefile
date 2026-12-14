@@ -1,0 +1,39 @@
+# FIAP X - atalhos de desenvolvimento.
+# Se o Go não estiver instalado, test e lint rodam dentro de um container golang.
+
+COMPOSE    := docker compose -f deploy/docker-compose.yml
+GO_VERSION := 1.27.5
+PKGS       := ./...
+FMT_DIRS   := cmd internal
+
+ifeq ($(shell command -v go 2>/dev/null),)
+  GO_RUN := docker run --rm -v "$(CURDIR)":/src -v fiapx-gomod:/go/pkg/mod -w /src golang:$(GO_VERSION)
+else
+  GO_RUN :=
+endif
+
+.PHONY: help up down logs ps test lint reset
+
+help: ## Lista os alvos disponíveis
+	@grep -E '^[a-z]+:.*## ' $(MAKEFILE_LIST) | awk -F':.*## ' '{printf "  %-8s %s\n", $$1, $$2}'
+
+up: ## Sobe todo o ambiente (build das imagens incluído)
+	$(COMPOSE) up -d --build
+
+down: ## Derruba o ambiente, mantendo os volumes
+	$(COMPOSE) down
+
+logs: ## Acompanha os logs (ex.: make logs S=worker)
+	$(COMPOSE) logs -f --tail=100 $(S)
+
+ps: ## Estado dos containers
+	$(COMPOSE) ps
+
+test: ## Testes unitários
+	$(GO_RUN) go test -count=1 -cover $(PKGS)
+
+lint: ## go vet + verificação de formatação (gofmt)
+	$(GO_RUN) sh -c 'go vet $(PKGS) && out=$$(gofmt -l $(FMT_DIRS)) && if [ -n "$$out" ]; then echo "Arquivos sem gofmt:"; echo "$$out"; exit 1; fi'
+
+reset: ## Derruba o ambiente e APAGA os volumes (banco, filas, vídeos)
+	$(COMPOSE) down -v
