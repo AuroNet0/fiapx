@@ -1,0 +1,33 @@
+meta {
+  name: upload
+  type: http
+  seq: 3
+}
+
+post {
+  url: {{baseUrl}}/videos
+  body: multipartForm
+  auth: bearer
+}
+
+auth:bearer {
+  token: {{token}}
+}
+
+body:multipart-form {
+  video: @file(../samples/ok-5s.mp4)
+}
+
+script:post-response {
+  // Guarda o id do vídeo para get e download ({{videoId}}).
+  if (res.getStatus() === 202) {
+    bru.setVar("videoId", res.getBody().id);
+  }
+}
+
+tests {
+  test("202 com o id do vídeo", function () {
+    expect(res.getStatus()).to.equal(202);
+    expect(res.getBody().status).to.equal("PENDENTE");
+  });
+}

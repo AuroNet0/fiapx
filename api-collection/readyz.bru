@@ -1,0 +1,17 @@
+meta {
+  name: readyz
+  type: http
+  seq: 8
+}
+
+get {
+  url: {{baseUrl}}/readyz
+  body: none
+  auth: none
+}
+
+tests {
+  test("200 (banco e RabbitMQ respondendo)", function () {
+    expect(res.getStatus()).to.equal(200);
+  });
+}
