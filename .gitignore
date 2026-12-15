@@ -8,7 +8,7 @@
 *.dylib
 *.test
 *.out
-coverage.*
+/coverage.*
 
 # Workspace Go
 go.work
@@ -34,6 +34,3 @@ go.work.sum
 .DS_Store
 __MACOSX/
 Thumbs.db
-coverage.out
-coverage.html
-coverage.txt
