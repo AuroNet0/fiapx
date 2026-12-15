@@ -11,7 +11,10 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/prometheus/client_golang/prometheus"
 
+	"github.com/AuroNet0/fiapx/internal/observability"
+	"github.com/AuroNet0/fiapx/internal/observability/obstest"
 	"github.com/AuroNet0/fiapx/internal/queue"
 )
 
@@ -47,14 +50,15 @@ func (s *fakeSender) Send(_ context.Context, m Message) error {
 type handlerEnv struct {
 	sender *fakeSender
 	logs   *bytes.Buffer
+	reg    *prometheus.Registry
 	waits  []time.Duration
 	h      *Handler
 }
 
 func newHandlerEnv(t *testing.T) *handlerEnv {
 	t.Helper()
-	e := &handlerEnv{sender: &fakeSender{}, logs: &bytes.Buffer{}}
-	h, err := NewHandler(e.sender, slog.New(slog.NewJSONHandler(e.logs, nil)))
+	e := &handlerEnv{sender: &fakeSender{}, logs: &bytes.Buffer{}, reg: prometheus.NewRegistry()}
+	h, err := NewHandler(e.sender, slog.New(slog.NewJSONHandler(e.logs, nil)), observability.NewNotifierMetrics(e.reg))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -80,7 +84,7 @@ func event(t *testing.T, email string, attempt int) (*fakeDelivery, queue.Failed
 }
 
 func TestNewHandlerValidation(t *testing.T) {
-	if _, err := NewHandler(nil, slog.Default()); err == nil {
+	if _, err := NewHandler(nil, slog.Default(), observability.NewNotifierMetrics(prometheus.NewRegistry())); err == nil {
 		t.Error("sender nulo deveria falhar")
 	}
 }
@@ -195,5 +199,42 @@ func TestBackoff(t *testing.T) {
 		if got := Backoff(attempt); got != want {
 			t.Errorf("Backoff(%d) = %s, esperado %s", attempt, got, want)
 		}
+	}
+}
+
+func TestEmailMetrics(t *testing.T) {
+	emails := func(t *testing.T, e *handlerEnv, result string) float64 {
+		t.Helper()
+		return obstest.Value(t, e.reg, "fiapx_notifier_emails_total", map[string]string{"result": result})
+	}
+	tests := []struct {
+		name  string
+		email string
+		body  string
+		err   error
+		want  string
+	}{
+		{"enviado", "maria@example.com", "", nil, observability.EmailSent},
+		{"falha no SMTP", "maria@example.com", "", errors.New("smtp fora"), observability.EmailRetry},
+		{"evento inválido", "", "lixo", nil, observability.EmailInvalid},
+		{"e-mail inválido", "nao-e-email", "", nil, observability.EmailInvalid},
+		{"servidor recusa o destinatário", "maria@example.com", "", ErrInvalidRecipient, observability.EmailInvalid},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			e := newHandlerEnv(t)
+			e.sender.err = tt.err
+			d, _ := event(t, tt.email, 1)
+			if tt.body != "" {
+				d.body = []byte(tt.body)
+			}
+			e.h.Handle(context.Background(), d)
+			if got := emails(t, e, tt.want); got != 1 {
+				t.Errorf("emails{result=%q} = %v, esperado 1", tt.want, got)
+			}
+			if total := obstest.Value(t, e.reg, "fiapx_notifier_emails_total", nil); total != 1 {
+				t.Errorf("total contado = %v, esperado 1", total)
+			}
+		})
 	}
 }

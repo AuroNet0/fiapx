@@ -1,0 +1,12 @@
+# Carrega os dashboards JSON versionados em deploy/grafana/dashboards.
+apiVersion: 1
+
+providers:
+  - name: fiapx
+    folder: ""
+    type: file
+    disableDeletion: true
+    allowUiUpdates: false
+    updateIntervalSeconds: 30
+    options:
+      path: /etc/grafana/dashboards

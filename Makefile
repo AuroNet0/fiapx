@@ -3,6 +3,7 @@
 
 COMPOSE    := docker compose -f deploy/docker-compose.yml
 GO_VERSION := 1.27.5
+N          ?= 10
 PKGS       := ./...
 FMT_DIRS   := cmd internal
 
@@ -12,7 +13,7 @@ else
   GO_RUN :=
 endif
 
-.PHONY: help up down logs ps test lint reset samples
+.PHONY: help up down logs ps test lint reset samples demo
 
 help: ## Lista os alvos disponíveis
 	@grep -E '^[a-z]+:.*## ' $(MAKEFILE_LIST) | awk -F':.*## ' '{printf "  %-8s %s\n", $$1, $$2}'
@@ -40,3 +41,6 @@ reset: ## Derruba o ambiente e APAGA os volumes (banco, filas, vídeos)
 
 samples: ## Gera vídeos de teste em samples/ (usa a imagem do worker)
 	sh scripts/sample-videos.sh
+
+demo: ## Carga de demonstração: envia N vídeos (padrão 10) e acompanha até o fim (ex.: make demo N=30)
+	N=$(N) sh scripts/demo-load.sh

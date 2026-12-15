@@ -46,6 +46,7 @@ func TestLoadDefaults(t *testing.T) {
 		{"SMTP.From", cfg.SMTP.From, DefaultSMTPFrom},
 		{"SMTP.Timeout", cfg.SMTP.Timeout, DefaultSMTPTimeout},
 		{"Notifier.Concurrency", cfg.Notifier.Concurrency, DefaultNotifierConcurrency},
+		{"Metrics.Port", cfg.Metrics.Port, DefaultMetricsPort},
 	}
 	for _, c := range checks {
 		if c.got != c.want {
@@ -91,6 +92,7 @@ func TestLoadFromEnv(t *testing.T) {
 		"SMTP_FROM":               "x@y.z",
 		"SMTP_TIMEOUT":            "5s",
 		"NOTIFIER_CONCURRENCY":    "3",
+		"METRICS_PORT":            "9200",
 	}
 
 	cfg, err := load(envLookup(env))
@@ -109,6 +111,7 @@ func TestLoadFromEnv(t *testing.T) {
 		JWT:       JWTConfig{Secret: "segredo", TTL: time.Hour},
 		SMTP:      SMTPConfig{Host: "mailpit", Port: 2525, Username: "user", Password: "pass", From: "x@y.z", Timeout: 5 * time.Second},
 		Notifier:  NotifierConfig{Concurrency: 3},
+		Metrics:   MetricsConfig{Port: 9200},
 	}
 	if cfg != want {
 		t.Errorf("load() =\n%+v\nesperado\n%+v", cfg, want)
@@ -137,6 +140,7 @@ func TestLoadInvalidValues(t *testing.T) {
 		{"porta não numérica", map[string]string{"HTTP_PORT": "abc"}, "HTTP_PORT deve ser um número inteiro"},
 		{"porta fora do intervalo", map[string]string{"HTTP_PORT": "70000"}, "HTTP_PORT fora do intervalo"},
 		{"porta smtp zero", map[string]string{"SMTP_PORT": "0"}, "SMTP_PORT fora do intervalo"},
+		{"porta de métricas inválida", map[string]string{"METRICS_PORT": "70000"}, "METRICS_PORT fora do intervalo"},
 		{"timeout smtp zero", map[string]string{"SMTP_TIMEOUT": "0s"}, "SMTP_TIMEOUT deve ser maior que zero"},
 		{"concorrência do notifier zero", map[string]string{"NOTIFIER_CONCURRENCY": "0"}, "NOTIFIER_CONCURRENCY deve ser maior que zero"},
 		{"timeout inválido", map[string]string{"FFMPEG_TIMEOUT": "dez minutos"}, "FFMPEG_TIMEOUT deve ser uma duração"},

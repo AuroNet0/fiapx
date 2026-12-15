@@ -5,6 +5,10 @@
 #   API ................ http://localhost:8080
 #   RabbitMQ management  http://localhost:15672  (fiapx / fiapx)
 #   Mailpit ............ http://localhost:8025
+#   Prometheus ......... http://localhost:9090  (alvos: /targets)
+#   Grafana ............ http://localhost:3000  (dashboard "FIAP X"; anônimo = Viewer,
+#                                                admin / $GRAFANA_ADMIN_PASSWORD)
+#   Métricas da api .... http://localhost:8080/metrics
 #   PostgreSQL ......... localhost:5432          (fiapx / fiapx, banco fiapx)
 # AMQP (5672) e SMTP (1025) também são publicados, para rodar os serviços Go
 # fora do Docker com os valores padrão do .env.example.
@@ -18,6 +22,14 @@ x-app-env: &app-env
   DATABASE_URL: postgres://fiapx:fiapx@postgres:5432/fiapx?sslmode=disable
   RABBITMQ_URL: amqp://fiapx:fiapx@rabbitmq:5672/
   DATA_DIR: /data
+
+# Healthcheck dos serviços Go: as imagens distroless não têm curl/wget, então o
+# próprio binário tem o modo "healthcheck" (GET em 127.0.0.1:<porta>/healthz).
+x-go-healthcheck: &go-healthcheck
+  interval: 10s
+  timeout: 5s
+  retries: 3
+  start_period: 15s
 
 services:
   postgres:
@@ -51,6 +63,8 @@ services:
       - rabbitmqdata:/var/lib/rabbitmq
       - ./rabbitmq/rabbitmq.conf:/etc/rabbitmq/rabbitmq.conf:ro
       - ./rabbitmq/definitions.json:/etc/rabbitmq/definitions.json:ro
+      # management (interface web) + prometheus (métricas em :15692)
+      - ./rabbitmq/enabled_plugins:/etc/rabbitmq/enabled_plugins:ro
     healthcheck:
       test: ["CMD-SHELL", "rabbitmq-diagnostics -q check_running && rabbitmq-diagnostics -q check_port_connectivity"]
       interval: 10s
@@ -98,6 +112,9 @@ services:
         condition: service_healthy
       rabbitmq:
         condition: service_healthy
+    healthcheck:
+      <<: *go-healthcheck
+      test: ["CMD", "/usr/local/bin/api", "healthcheck"]
     restart: unless-stopped
 
   worker:
@@ -114,6 +131,7 @@ services:
       WORKER_SHUTDOWN_TIMEOUT: ${WORKER_SHUTDOWN_TIMEOUT:-30s}
       FRAMES_PER_SECOND: ${FRAMES_PER_SECOND:-1}
       FFMPEG_TIMEOUT: ${FFMPEG_TIMEOUT:-10m}
+      METRICS_PORT: 9100
     volumes:
       - videodata:/data
     depends_on:
@@ -123,6 +141,9 @@ services:
         condition: service_healthy
     deploy:
       replicas: 2
+    healthcheck:
+      <<: *go-healthcheck
+      test: ["CMD", "/usr/local/bin/worker", "healthcheck"]
     # Maior que WORKER_SHUTDOWN_TIMEOUT: dá tempo de os jobs em andamento
     # terminarem antes do SIGKILL.
     stop_grace_period: 40s
@@ -142,14 +163,68 @@ services:
       SMTP_FROM: ${SMTP_FROM:-FIAP X <noreply@fiapx.local>}
       SMTP_TIMEOUT: ${SMTP_TIMEOUT:-10s}
       NOTIFIER_CONCURRENCY: ${NOTIFIER_CONCURRENCY:-1}
+      METRICS_PORT: 9100
     depends_on:
       rabbitmq:
         condition: service_healthy
       mailpit:
         condition: service_healthy
+    healthcheck:
+      <<: *go-healthcheck
+      test: ["CMD", "/usr/local/bin/notifier", "healthcheck"]
     # Maior que o tempo de desligamento do notifier (20s): termina o envio em
     # andamento antes do SIGKILL.
     stop_grace_period: 30s
+    restart: unless-stopped
+
+  prometheus:
+    image: prom/prometheus:v3.17.0
+    command:
+      - --config.file=/etc/prometheus/prometheus.yml
+      - --storage.tsdb.path=/prometheus
+      - --storage.tsdb.retention.time=7d
+    ports:
+      - "9090:9090"
+    volumes:
+      - ./prometheus/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - prometheusdata:/prometheus
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://localhost:9090/-/ready"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+    restart: unless-stopped
+
+  grafana:
+    image: grafana/grafana:13.4.0
+    environment:
+      # Demo: qualquer um vê o dashboard sem login (Viewer); admin só com senha.
+      GF_AUTH_ANONYMOUS_ENABLED: "true"
+      GF_AUTH_ANONYMOUS_ORG_ROLE: Viewer
+      GF_SECURITY_ADMIN_USER: admin
+      GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_ADMIN_PASSWORD:-admin}
+      GF_DASHBOARDS_DEFAULT_HOME_DASHBOARD_PATH: /etc/grafana/dashboards/fiapx.json
+      # Sem chamadas externas (telemetria, notícias, verificação de versão).
+      GF_ANALYTICS_REPORTING_ENABLED: "false"
+      GF_ANALYTICS_CHECK_FOR_UPDATES: "false"
+      GF_ANALYTICS_CHECK_FOR_PLUGIN_UPDATES: "false"
+      GF_NEWS_NEWS_FEED_ENABLED: "false"
+    ports:
+      - "3000:3000"
+    volumes:
+      - ./grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./grafana/dashboards:/etc/grafana/dashboards:ro
+      - grafanadata:/var/lib/grafana
+    depends_on:
+      prometheus:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://localhost:3000/api/health"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 20s
     restart: unless-stopped
 
 volumes:
@@ -157,3 +232,5 @@ volumes:
   rabbitmqdata:
   mailpitdata:
   videodata:
+  prometheusdata:
+  grafanadata:

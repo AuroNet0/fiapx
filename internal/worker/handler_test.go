@@ -12,7 +12,9 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/prometheus/client_golang/prometheus"
 
+	"github.com/AuroNet0/fiapx/internal/observability"
 	"github.com/AuroNet0/fiapx/internal/processor"
 	"github.com/AuroNet0/fiapx/internal/queue"
 	"github.com/AuroNet0/fiapx/internal/storage"
@@ -117,11 +119,15 @@ type fakeProc struct {
 	gotVideo  string
 	gotZip    string
 	cancelCtx context.CancelFunc // simula SIGTERM + timeout durante o job
+	during    func()             // executado no meio do processamento
 }
 
 func (p *fakeProc) Process(_ context.Context, _ uuid.UUID, videoPath, zipPath string) (processor.Result, error) {
 	p.calls++
 	p.gotVideo, p.gotZip = videoPath, zipPath
+	if p.during != nil {
+		p.during()
+	}
 	if p.cancelCtx != nil {
 		p.cancelCtx()
 	}
@@ -168,13 +174,15 @@ type env struct {
 	files  *fakeFiles
 	events *fakeEvents
 	logs   *bytes.Buffer
+	reg    *prometheus.Registry
+	ctx    context.Context
 	h      *Handler
 }
 
 func newEnv(t *testing.T) *env {
 	t.Helper()
-	e := &env{store: newFakeStore(), proc: &fakeProc{result: processor.Result{FrameCount: 5}}, files: &fakeFiles{}, events: &fakeEvents{}, logs: &bytes.Buffer{}}
-	h, err := NewHandler(e.store, e.proc, e.files, e.events, slog.New(slog.NewJSONHandler(e.logs, nil)), 3)
+	e := &env{store: newFakeStore(), proc: &fakeProc{result: processor.Result{FrameCount: 5}}, files: &fakeFiles{}, events: &fakeEvents{}, logs: &bytes.Buffer{}, reg: prometheus.NewRegistry()}
+	h, err := NewHandler(e.store, e.proc, e.files, e.events, slog.New(slog.NewJSONHandler(e.logs, nil)), observability.NewWorkerMetrics(e.reg), 3)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -195,10 +203,10 @@ func job(t *testing.T, id uuid.UUID, attempt int) *fakeDelivery {
 // --- testes ----------------------------------------------------------------
 
 func TestNewHandlerValidation(t *testing.T) {
-	if _, err := NewHandler(nil, nil, nil, nil, nil, 3); err == nil {
+	if _, err := NewHandler(nil, nil, nil, nil, nil, nil, 3); err == nil {
 		t.Error("dependências nulas deveriam falhar")
 	}
-	if _, err := NewHandler(newFakeStore(), &fakeProc{}, &fakeFiles{}, &fakeEvents{}, slog.Default(), 0); err == nil {
+	if _, err := NewHandler(newFakeStore(), &fakeProc{}, &fakeFiles{}, &fakeEvents{}, slog.Default(), observability.NewWorkerMetrics(prometheus.NewRegistry()), 0); err == nil {
 		t.Error("maxAttempts zero deveria falhar")
 	}
 }

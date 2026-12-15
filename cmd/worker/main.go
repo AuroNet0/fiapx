@@ -23,10 +23,24 @@ import (
 const serviceName = "worker"
 
 func main() {
+	if observability.IsHealthcheck(os.Args) {
+		os.Exit(healthcheck())
+	}
 	if err := run(); err != nil {
 		fmt.Fprintf(os.Stderr, "%s: %v\n", serviceName, err)
 		os.Exit(1)
 	}
+}
+
+// healthcheck é o modo "worker healthcheck" usado pelo compose: consulta o
+// /healthz do servidor de métricas.
+func healthcheck() int {
+	cfg, err := config.Load()
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "healthcheck: %v\n", err)
+		return 1
+	}
+	return observability.RunHealthcheck(cfg.Metrics.Port, os.Stderr)
 }
 
 func run() error {
@@ -78,7 +92,9 @@ func run() error {
 		}
 	}()
 
-	handler, err := worker.NewHandler(repository.NewVideoRepository(pool), proc, files, publisher, log, cfg.Worker.MaxDeliveryAttempts)
+	reg := observability.NewRegistry()
+	handler, err := worker.NewHandler(repository.NewVideoRepository(pool), proc, files, publisher, log,
+		observability.NewWorkerMetrics(reg), cfg.Worker.MaxDeliveryAttempts)
 	if err != nil {
 		return err
 	}
@@ -100,8 +116,10 @@ func run() error {
 		"fps", cfg.Processor.FramesPerSecond,
 		"ffmpeg_timeout", cfg.Processor.FFmpegTimeout.String(),
 		"shutdown_timeout", cfg.Worker.ShutdownTimeout.String(),
+		"metrics_port", cfg.Metrics.Port,
 	)
-	if err := consumer.Run(ctx); err != nil {
+	// /metrics e /healthz ficam no ar até os jobs em andamento terminarem.
+	if err := observability.ServeMetricsWhile(cfg.Metrics.Port, reg, log, func() error { return consumer.Run(ctx) }); err != nil {
 		return err
 	}
 	log.Info("serviço encerrado")

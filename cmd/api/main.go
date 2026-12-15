@@ -24,10 +24,24 @@ import (
 const serviceName = "api"
 
 func main() {
+	if observability.IsHealthcheck(os.Args) {
+		os.Exit(healthcheck())
+	}
 	if err := run(); err != nil {
 		fmt.Fprintf(os.Stderr, "%s: %v\n", serviceName, err)
 		os.Exit(1)
 	}
+}
+
+// healthcheck é o modo "api healthcheck" usado pelo compose (a imagem
+// distroless não tem curl/wget): consulta o /healthz da própria api.
+func healthcheck() int {
+	cfg, err := config.Load()
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "healthcheck: %v\n", err)
+		return 1
+	}
+	return observability.RunHealthcheck(cfg.HTTP.Port, os.Stderr)
 }
 
 func run() error {
@@ -87,6 +101,8 @@ func run() error {
 		return err
 	}
 
+	reg := observability.NewRegistry()
+
 	router, err := httpapi.NewRouter(httpapi.Deps{
 		Log:            log,
 		Auth:           authService,
@@ -96,6 +112,8 @@ func run() error {
 		Queue:          publisher,
 		MaxUploadBytes: cfg.HTTP.MaxUploadBytes,
 		UploadTimeout:  cfg.HTTP.UploadTimeout,
+		Metrics:        observability.NewAPIMetrics(reg),
+		MetricsHandler: observability.MetricsHandler(reg),
 	})
 	if err != nil {
 		return err

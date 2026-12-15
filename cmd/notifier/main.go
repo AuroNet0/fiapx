@@ -23,10 +23,24 @@ const serviceName = "notifier"
 const shutdownTimeout = 20 * time.Second
 
 func main() {
+	if observability.IsHealthcheck(os.Args) {
+		os.Exit(healthcheck())
+	}
 	if err := run(); err != nil {
 		fmt.Fprintf(os.Stderr, "%s: %v\n", serviceName, err)
 		os.Exit(1)
 	}
+}
+
+// healthcheck é o modo "notifier healthcheck" usado pelo compose (a imagem
+// distroless não tem curl/wget): consulta o /healthz do servidor de métricas.
+func healthcheck() int {
+	cfg, err := config.Load()
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "healthcheck: %v\n", err)
+		return 1
+	}
+	return observability.RunHealthcheck(cfg.Metrics.Port, os.Stderr)
 }
 
 func run() error {
@@ -47,7 +61,8 @@ func run() error {
 	if err != nil {
 		return err
 	}
-	handler, err := notify.NewHandler(sender, log)
+	reg := observability.NewRegistry()
+	handler, err := notify.NewHandler(sender, log, observability.NewNotifierMetrics(reg))
 	if err != nil {
 		return err
 	}
@@ -69,8 +84,9 @@ func run() error {
 		"smtp_port", cfg.SMTP.Port,
 		"smtp_auth", cfg.SMTP.Username != "",
 		"smtp_timeout", cfg.SMTP.Timeout.String(),
+		"metrics_port", cfg.Metrics.Port,
 	)
-	if err := consumer.Run(ctx); err != nil {
+	if err := observability.ServeMetricsWhile(cfg.Metrics.Port, reg, log, func() error { return consumer.Run(ctx) }); err != nil {
 		return err
 	}
 	log.Info("serviço encerrado")

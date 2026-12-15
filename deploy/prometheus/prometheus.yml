@@ -1,0 +1,38 @@
+# Prometheus - FIAP X (ambiente local de demonstração).
+# Coleta a cada 5s para o dashboard reagir rápido durante a demo.
+global:
+  scrape_interval: 5s
+  evaluation_interval: 5s
+
+scrape_configs:
+  # api: métricas na própria porta HTTP.
+  - job_name: api
+    static_configs:
+      - targets: ["api:8080"]
+
+  # worker: o DNS do compose devolve um registro A por réplica, então cada
+  # réplica vira um alvo separado (label instance = IP:9100), sem configurar
+  # nada ao escalar (docker compose up --scale worker=N).
+  - job_name: worker
+    dns_sd_configs:
+      - names: ["worker"]
+        type: A
+        port: 9100
+        refresh_interval: 5s
+
+  - job_name: notifier
+    static_configs:
+      - targets: ["notifier:9100"]
+
+  # RabbitMQ (plugin rabbitmq_prometheus): /metrics/detailed com as famílias
+  # de fila dá a profundidade de CADA fila, incluindo as DLQs.
+  - job_name: rabbitmq
+    metrics_path: /metrics/detailed
+    params:
+      family: ["queue_coarse_metrics", "queue_consumer_count"]
+    static_configs:
+      - targets: ["rabbitmq:15692"]
+
+  - job_name: prometheus
+    static_configs:
+      - targets: ["localhost:9090"]

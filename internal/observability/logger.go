@@ -1,5 +1,6 @@
-// Package observability reúne logs estruturados e, nas próximas etapas,
-// métricas dos serviços.
+// Package observability reúne logs estruturados (slog), métricas Prometheus
+// (registry próprio por serviço), o servidor HTTP de métricas e o modo
+// "healthcheck" dos binários.
 package observability
 
 import (

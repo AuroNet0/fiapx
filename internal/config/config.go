@@ -23,6 +23,7 @@ type Config struct {
 	JWT       JWTConfig
 	SMTP      SMTPConfig
 	Notifier  NotifierConfig
+	Metrics   MetricsConfig
 }
 
 // HTTPConfig configura o servidor HTTP da api.
@@ -87,6 +88,12 @@ type SMTPConfig struct {
 	Timeout time.Duration
 }
 
+// MetricsConfig configura o servidor de métricas (/metrics e /healthz) do
+// worker e do notifier. A api expõe as métricas na própria porta HTTP.
+type MetricsConfig struct {
+	Port int
+}
+
 // NotifierConfig configura o consumo da fila video.failed.
 type NotifierConfig struct {
 	Concurrency int
@@ -118,6 +125,7 @@ const (
 	DefaultSMTPFrom            = "FIAP X <noreply@fiapx.local>"
 	DefaultSMTPTimeout         = 10 * time.Second
 	DefaultNotifierConcurrency = 1
+	DefaultMetricsPort         = 9100
 )
 
 // Load lê a configuração das variáveis de ambiente do processo.
@@ -171,6 +179,9 @@ func load(lookup lookupFunc) (Config, error) {
 		Notifier: NotifierConfig{
 			Concurrency: r.int("NOTIFIER_CONCURRENCY", DefaultNotifierConcurrency),
 		},
+		Metrics: MetricsConfig{
+			Port: r.int("METRICS_PORT", DefaultMetricsPort),
+		},
 	}
 
 	// Erros de conversão e de validação são reportados juntos.
@@ -196,6 +207,9 @@ func (c Config) validate() error {
 	}
 	if c.HTTP.UploadTimeout <= 0 {
 		errs = append(errs, fmt.Errorf("UPLOAD_TIMEOUT deve ser maior que zero: %s", c.HTTP.UploadTimeout))
+	}
+	if !validPort(c.Metrics.Port) {
+		errs = append(errs, fmt.Errorf("METRICS_PORT fora do intervalo 1-65535: %d", c.Metrics.Port))
 	}
 	if !validPort(c.SMTP.Port) {
 		errs = append(errs, fmt.Errorf("SMTP_PORT fora do intervalo 1-65535: %d", c.SMTP.Port))

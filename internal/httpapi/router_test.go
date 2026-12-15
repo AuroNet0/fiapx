@@ -16,7 +16,10 @@ import (
 	"github.com/gin-gonic/gin"
 	"github.com/google/uuid"
 
+	"github.com/prometheus/client_golang/prometheus"
+
 	"github.com/AuroNet0/fiapx/internal/auth"
+	"github.com/AuroNet0/fiapx/internal/observability"
 )
 
 type fakeAuth struct {
@@ -54,12 +57,14 @@ type testEnv struct {
 	auth   *fakeAuth
 	videos *fakeVideos
 	logs   *bytes.Buffer
+	reg    *prometheus.Registry
 }
 
 // newEnvDeps monta o roteador com fakes; mutate ajusta as dependências.
 func newEnvDeps(t *testing.T, mutate func(*Deps)) testEnv {
 	t.Helper()
 	logs := &bytes.Buffer{}
+	reg := prometheus.NewRegistry()
 	d := Deps{
 		Log:            slog.New(slog.NewJSONHandler(logs, &slog.HandlerOptions{Level: slog.LevelDebug})),
 		Auth:           &fakeAuth{},
@@ -69,6 +74,8 @@ func newEnvDeps(t *testing.T, mutate func(*Deps)) testEnv {
 		Queue:          fakePinger{},
 		MaxUploadBytes: 1 << 20,
 		UploadTimeout:  time.Minute,
+		Metrics:        observability.NewAPIMetrics(reg),
+		MetricsHandler: observability.MetricsHandler(reg),
 	}
 	if mutate != nil {
 		mutate(&d)
@@ -79,7 +86,7 @@ func newEnvDeps(t *testing.T, mutate func(*Deps)) testEnv {
 	}
 	a, _ := d.Auth.(*fakeAuth)
 	v, _ := d.Videos.(*fakeVideos)
-	return testEnv{router: r, auth: a, videos: v, logs: logs}
+	return testEnv{router: r, auth: a, videos: v, logs: logs, reg: reg}
 }
 
 func newEnv(t *testing.T, a *fakeAuth, v fakeValidator, db fakePinger) testEnv {
@@ -135,6 +142,7 @@ func TestNewRouterValidation(t *testing.T) {
 	ok := Deps{
 		Log: slog.Default(), Auth: &fakeAuth{}, Validator: fakeValidator{}, Videos: &fakeVideos{},
 		DB: fakePinger{}, Queue: fakePinger{}, MaxUploadBytes: 1, UploadTimeout: time.Second,
+		Metrics: observability.NewAPIMetrics(prometheus.NewRegistry()), MetricsHandler: http.NotFoundHandler(),
 	}
 	noLimit := ok
 	noLimit.MaxUploadBytes = 0
@@ -325,8 +333,9 @@ func TestLogsNeverContainSecrets(t *testing.T) {
 }
 
 func TestRequestLogLevels(t *testing.T) {
-	env := newEnv(t, &fakeAuth{}, fakeValidator{}, fakePinger{err: errors.New("x")})
-	env.do(http.MethodGet, "/healthz", "", nil)
+	env := newEnv(t, &fakeAuth{}, fakeValidator{claims: auth.Claims{UserID: testUser, Email: "a@b.com"}}, fakePinger{err: errors.New("x")})
+	env.do(http.MethodGet, "/healthz", "", nil) // fora do log (healthcheck do compose)
+	env.do(http.MethodGet, "/me", "", map[string]string{"Authorization": "Bearer x"})
 	env.do(http.MethodGet, "/nao-existe", "", nil)
 	env.do(http.MethodGet, "/readyz", "", nil)
 
@@ -340,7 +349,7 @@ func TestRequestLogLevels(t *testing.T) {
 			levels = append(levels, m["level"].(string)+":"+m["route"].(string))
 		}
 	}
-	want := []string{"INFO:/healthz", "WARN:(sem rota)", "ERROR:/readyz"}
+	want := []string{"INFO:/me", "WARN:(sem rota)", "ERROR:/readyz"}
 	if strings.Join(levels, ",") != strings.Join(want, ",") {
 		t.Errorf("níveis = %v, esperado %v", levels, want)
 	}

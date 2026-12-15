@@ -12,6 +12,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/AuroNet0/fiapx/internal/observability"
 	"github.com/AuroNet0/fiapx/internal/processor"
 	"github.com/AuroNet0/fiapx/internal/queue"
 	"github.com/AuroNet0/fiapx/internal/storage"
@@ -56,20 +57,21 @@ type Handler struct {
 	files       Files
 	events      EventPublisher
 	log         *slog.Logger
+	metrics     *observability.WorkerMetrics
 	maxAttempts int
 	now         func() time.Time
 }
 
 // NewHandler cria o handler. maxAttempts é o total de entregas de um job e
 // deve bater com o x-delivery-limit da fila (limit = maxAttempts - 1).
-func NewHandler(store Store, proc Processor, files Files, events EventPublisher, log *slog.Logger, maxAttempts int) (*Handler, error) {
-	if store == nil || proc == nil || files == nil || events == nil || log == nil {
+func NewHandler(store Store, proc Processor, files Files, events EventPublisher, log *slog.Logger, metrics *observability.WorkerMetrics, maxAttempts int) (*Handler, error) {
+	if store == nil || proc == nil || files == nil || events == nil || log == nil || metrics == nil {
 		return nil, errors.New("worker: dependências nulas")
 	}
 	if maxAttempts < 1 {
 		return nil, fmt.Errorf("worker: maxAttempts deve ser maior que zero: %d", maxAttempts)
 	}
-	return &Handler{store: store, proc: proc, files: files, events: events, log: log, maxAttempts: maxAttempts, now: time.Now}, nil
+	return &Handler{store: store, proc: proc, files: files, events: events, log: log, metrics: metrics, maxAttempts: maxAttempts, now: time.Now}, nil
 }
 
 // IsPermanent indica se o erro é do próprio vídeo (repetir não adianta).
@@ -88,12 +90,15 @@ func IsPermanent(err error) bool {
 //	                           apaga o upload, Reject (DLQ)
 //	falha ao registrar/notificar o ERRO -> Retry (não perde a notificação)
 func (h *Handler) Handle(ctx context.Context, d queue.Delivery) {
+	done := h.metrics.JobStarted()
+	defer done()
 	start := h.now()
 	attempt := d.Attempt()
 
 	msg, err := queue.DecodeProcessMessage(d.Body())
 	if err != nil {
 		h.log.Error("mensagem inválida; enviando para a DLQ", "attempt", attempt, "error", err)
+		h.metrics.Job(observability.JobRejected)
 		h.settle(h.log, "reject", d.Reject)
 		return
 	}
@@ -104,10 +109,12 @@ func (h *Handler) Handle(ctx context.Context, d queue.Delivery) {
 	switch {
 	case errors.Is(err, video.ErrNotFound):
 		log.Warn("vídeo inexistente; descartando o job")
+		h.metrics.Job(observability.JobNotFound)
 		h.settle(log, "ack", d.Ack)
 		return
 	case errors.Is(err, video.ErrAlreadyFinished):
 		log.Info("vídeo já finalizado; mensagem duplicada ignorada", "status", v.Status)
+		h.metrics.Job(observability.JobDuplicate)
 		h.settle(log, "ack", d.Ack)
 		return
 	case err != nil:
@@ -123,6 +130,9 @@ func (h *Handler) Handle(ctx context.Context, d queue.Delivery) {
 
 	h.removeUpload(log, v)
 	h.settle(log, "ack", d.Ack)
+	h.metrics.Job(observability.JobSuccess)
+	h.metrics.Processed(true, h.now().Sub(start))
+	h.metrics.Frames(frames)
 	log.Info("job concluído", "frames", frames, "duration_ms", h.since(start))
 }
 
@@ -153,22 +163,28 @@ func (h *Handler) handleFailure(ctx context.Context, log *slog.Logger, d queue.D
 		// Desligamento: sem ack, a mensagem volta para a fila quando o canal
 		// fechar, e outra instância processa.
 		log.Warn("job interrompido pelo desligamento; a mensagem voltará para a fila", "error", techErr)
+		h.metrics.Job(observability.JobInterrupted)
 		return
 	}
+
+	h.metrics.Processed(false, h.now().Sub(start))
 
 	if IsPermanent(techErr) {
 		log.Warn("vídeo inválido (erro permanente); sem novas tentativas", "error", techErr)
 		if err := h.fail(ctx, log, id, MsgInvalidVideo); err != nil {
 			log.Error("falha ao registrar o ERRO ou notificar; devolvendo para a fila", "error", err)
+			h.metrics.Job(observability.JobRetry)
 			h.settle(log, "retry", d.Retry)
 			return
 		}
+		h.metrics.Job(observability.JobInvalidVideo)
 		h.settle(log, "ack", d.Ack)
 		return
 	}
 
 	if attempt < h.maxAttempts {
 		log.Warn("falha temporária; o job será tentado de novo", "error", techErr, "next_attempt", attempt+1)
+		h.metrics.Job(observability.JobRetry)
 		h.settle(log, "retry", d.Retry)
 		return
 	}
@@ -177,9 +193,11 @@ func (h *Handler) handleFailure(ctx context.Context, log *slog.Logger, d queue.D
 	if err := h.fail(ctx, log, id, MsgTemporaryFailure); err != nil {
 		// Na última tentativa o broker manda para a DLQ mesmo com requeue.
 		log.Error("falha ao registrar o ERRO ou notificar; devolvendo para a fila", "error", err)
+		h.metrics.Job(observability.JobRetry)
 		h.settle(log, "retry", d.Retry)
 		return
 	}
+	h.metrics.Job(observability.JobFailed)
 	h.settle(log, "reject", d.Reject)
 }
 

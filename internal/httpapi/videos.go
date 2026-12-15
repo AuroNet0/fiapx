@@ -14,6 +14,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/AuroNet0/fiapx/internal/auth"
+	"github.com/AuroNet0/fiapx/internal/observability"
 	"github.com/AuroNet0/fiapx/internal/storage"
 	"github.com/AuroNet0/fiapx/internal/video"
 )
@@ -96,6 +97,7 @@ func (h *handlers) uploadVideo(c *gin.Context) {
 
 	maxBody := h.maxUpload + multipartOverhead
 	if c.Request.ContentLength > maxBody {
+		h.metrics.Upload(observability.UploadTooLarge)
 		c.Header("Connection", "close")
 		writeError(c, http.StatusRequestEntityTooLarge, h.tooLargeMessage())
 		return
@@ -104,6 +106,7 @@ func (h *handlers) uploadVideo(c *gin.Context) {
 
 	mr, err := c.Request.MultipartReader()
 	if err != nil {
+		h.metrics.Upload(observability.UploadInvalid)
 		writeError(c, http.StatusBadRequest, `envie o vídeo como multipart/form-data no campo "video"`)
 		return
 	}
@@ -111,6 +114,7 @@ func (h *handlers) uploadVideo(c *gin.Context) {
 	for {
 		part, err := mr.NextPart()
 		if errors.Is(err, io.EOF) {
+			h.metrics.Upload(observability.UploadInvalid)
 			writeError(c, http.StatusBadRequest, `campo "video" ausente`)
 			return
 		}
@@ -120,6 +124,7 @@ func (h *handlers) uploadVideo(c *gin.Context) {
 				h.uploadError(c, err)
 				return
 			}
+			h.metrics.Upload(observability.UploadInvalid)
 			writeError(c, http.StatusBadRequest, "corpo multipart inválido")
 			return
 		}
@@ -132,6 +137,7 @@ func (h *handlers) uploadVideo(c *gin.Context) {
 			h.uploadError(c, err)
 			return
 		}
+		h.metrics.Upload(observability.UploadAccepted)
 		c.Header("Location", videoPath(v.ID))
 		c.JSON(http.StatusAccepted, uploadResponse{
 			ID:     v.ID.String(),
@@ -143,6 +149,7 @@ func (h *handlers) uploadVideo(c *gin.Context) {
 }
 
 func (h *handlers) uploadError(c *gin.Context, err error) {
+	h.metrics.Upload(uploadResult(err))
 	var maxBytes *http.MaxBytesError
 	switch {
 	case errors.Is(err, video.ErrTooLarge), errors.As(err, &maxBytes):
@@ -163,6 +170,22 @@ func (h *handlers) uploadError(c *gin.Context, err error) {
 	default:
 		h.log.Error("falha no upload", "error", err)
 		writeError(c, http.StatusInternalServerError, msgInternal)
+	}
+}
+
+// uploadResult classifica o erro de upload para a métrica fiapx_api_uploads_total.
+func uploadResult(err error) string {
+	var maxBytes *http.MaxBytesError
+	switch {
+	case errors.Is(err, video.ErrTooLarge), errors.As(err, &maxBytes):
+		return observability.UploadTooLarge
+	case errors.Is(err, video.ErrQueueUnavailable):
+		return observability.UploadQueueUnavailable
+	case errors.Is(err, video.ErrUnsupportedFormat), errors.Is(err, video.ErrInvalidContent),
+		errors.Is(err, video.ErrMissingOriginalName), errors.Is(err, io.ErrUnexpectedEOF):
+		return observability.UploadInvalid
+	default:
+		return observability.UploadError
 	}
 }
 

@@ -12,6 +12,7 @@ import (
 	"github.com/gin-gonic/gin"
 
 	"github.com/AuroNet0/fiapx/internal/auth"
+	"github.com/AuroNet0/fiapx/internal/observability"
 )
 
 // AuthService são os casos de uso de autenticação usados pelos handlers.
@@ -37,10 +38,13 @@ type Deps struct {
 	MaxUploadBytes int64
 	// UploadTimeout é o prazo estendido das requisições de upload/download.
 	UploadTimeout time.Duration
+	// Metrics recebe as métricas HTTP e de upload; MetricsHandler serve /metrics.
+	Metrics        *observability.APIMetrics
+	MetricsHandler http.Handler
 }
 
 func (d Deps) validate() error {
-	if d.Log == nil || d.Auth == nil || d.Validator == nil || d.Videos == nil || d.DB == nil || d.Queue == nil {
+	if d.Log == nil || d.Auth == nil || d.Validator == nil || d.Videos == nil || d.DB == nil || d.Queue == nil || d.Metrics == nil || d.MetricsHandler == nil {
 		return errors.New("httpapi: dependências nulas")
 	}
 	if d.MaxUploadBytes <= 0 || d.UploadTimeout <= 0 {
@@ -48,6 +52,12 @@ func (d Deps) validate() error {
 	}
 	return nil
 }
+
+// Rotas fora do log de requisições.
+const (
+	metricsPath = "/metrics"
+	healthzPath = "/healthz"
+)
 
 // NewRouter cria o handler HTTP da api.
 func NewRouter(d Deps) (*gin.Engine, error) {
@@ -61,13 +71,20 @@ func NewRouter(d Deps) (*gin.Engine, error) {
 	if err := r.SetTrustedProxies(nil); err != nil {
 		return nil, err
 	}
-	r.Use(requestLogger(d.Log), recovery(d.Log))
+	// /metrics fica fora do log e das métricas HTTP (o Prometheus consulta a cada
+	// 5s); /healthz fica fora do log (healthcheck do compose).
+	r.Use(
+		requestMetrics(d.Metrics, metricsPath),
+		requestLogger(d.Log, metricsPath, healthzPath),
+		recovery(d.Log),
+	)
 	r.NoRoute(func(c *gin.Context) { writeError(c, http.StatusNotFound, "rota não encontrada") })
 	r.HandleMethodNotAllowed = true
 	r.NoMethod(func(c *gin.Context) { writeError(c, http.StatusMethodNotAllowed, "método não permitido") })
 
 	h := &handlers{
 		log:           d.Log,
+		metrics:       d.Metrics,
 		auth:          d.Auth,
 		videos:        d.Videos,
 		checks:        []check{{"banco de dados", d.DB}, {"RabbitMQ", d.Queue}},
@@ -75,7 +92,8 @@ func NewRouter(d Deps) (*gin.Engine, error) {
 		uploadTimeout: d.UploadTimeout,
 	}
 
-	r.GET("/healthz", h.healthz)
+	r.GET(metricsPath, gin.WrapH(d.MetricsHandler))
+	r.GET(healthzPath, h.healthz)
 	r.GET("/readyz", h.readyz)
 
 	r.POST("/auth/register", h.register)
@@ -98,6 +116,7 @@ type check struct {
 
 type handlers struct {
 	log           *slog.Logger
+	metrics       *observability.APIMetrics
 	auth          AuthService
 	videos        VideoService
 	checks        []check
