@@ -1,0 +1,22 @@
+meta {
+  name: download
+  type: http
+  seq: 6
+}
+
+get {
+  url: {{baseUrl}}/videos/{{videoId}}/download
+  body: none
+  auth: bearer
+}
+
+auth:bearer {
+  token: {{token}}
+}
+
+tests {
+  // 409 enquanto o vídeo não estiver CONCLUIDO: rode de novo depois de alguns segundos.
+  test("200 (ZIP) ou 409 (ainda processando)", function () {
+    expect([200, 409]).to.include(res.getStatus());
+  });
+}

@@ -1,0 +1,22 @@
+meta {
+  name: get
+  type: http
+  seq: 5
+}
+
+get {
+  url: {{baseUrl}}/videos/{{videoId}}
+  body: none
+  auth: bearer
+}
+
+auth:bearer {
+  token: {{token}}
+}
+
+tests {
+  test("200 com o status", function () {
+    expect(res.getStatus()).to.equal(200);
+    expect(["PENDENTE", "PROCESSANDO", "CONCLUIDO", "ERRO"]).to.include(res.getBody().status);
+  });
+}
