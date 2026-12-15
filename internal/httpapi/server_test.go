@@ -43,8 +43,10 @@ func TestServeGracefulShutdown(t *testing.T) {
 			respCh <- -1
 			return
 		}
-		defer resp.Body.Close()
 		respCh <- resp.StatusCode
+		if err := resp.Body.Close(); err != nil {
+			t.Errorf("fechar corpo: %v", err)
+		}
 	}()
 
 	<-started

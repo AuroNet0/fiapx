@@ -1,0 +1,29 @@
+# golangci-lint v2. Rodar localmente:
+#   docker run --rm -v "$PWD":/app -w /app golangci/golangci-lint:v2.16.0 golangci-lint run
+version: "2"
+
+run:
+  timeout: 5m
+
+linters:
+  # Padrão (errcheck, govet, ineffassign, staticcheck, unused) + segurança e
+  # erros. misspell fica desligado: comentários e mensagens estão em português.
+  default: standard
+  enable:
+    - gosec
+    - errorlint
+    - bodyclose
+  disable:
+    - misspell
+  exclusions:
+    rules:
+      # Falsos positivos nos testes: senhas e URLs são fixtures (G101), as URLs
+      # vêm de servidores httptest locais (G107) e o teste de integração do
+      # ffmpeg executa o binário encontrado no PATH (G204).
+      - path: _test\.go
+        linters: [gosec]
+        text: "G101|G107|G204"
+
+formatters:
+  enable:
+    - gofmt

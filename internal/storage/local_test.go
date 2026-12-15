@@ -42,7 +42,7 @@ func TestNewLocal(t *testing.T) {
 		}
 	}
 	blocker := filepath.Join(t.TempDir(), "arquivo")
-	if err := os.WriteFile(blocker, nil, 0o644); err != nil {
+	if err := os.WriteFile(blocker, nil, 0o600); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := NewLocal(blocker); err == nil {
@@ -163,5 +163,64 @@ func TestOperationsRejectTraversal(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(filepath.Dir(s.Root()), "fora.txt")); !errors.Is(err, os.ErrNotExist) {
 		t.Error("nada deveria ser gravado fora da raiz")
+	}
+}
+
+func TestSaveDirectoryCannotBeCreated(t *testing.T) {
+	s, err := NewLocal(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	// "arquivo" existe como arquivo: não dá para criar arquivo/x.mp4.
+	if _, err := s.Save("arquivo", strings.NewReader("x")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Save("arquivo/x.mp4", strings.NewReader("x")); err == nil {
+		t.Error("criar diretório por cima de um arquivo deveria falhar")
+	}
+}
+
+func TestSaveRenameOverDirectoryFails(t *testing.T) {
+	root := t.TempDir()
+	s, err := NewLocal(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Destino é um diretório não vazio: o rename falha e o temporário some.
+	if err := os.MkdirAll(filepath.Join(root, "outputs", "x.zip", "sub"), 0o750); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Save("outputs/x.zip", strings.NewReader("conteudo")); err == nil {
+		t.Fatal("renomear por cima de um diretório deveria falhar")
+	}
+	entries, err := os.ReadDir(filepath.Join(root, "outputs"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, e := range entries {
+		if strings.HasPrefix(e.Name(), ".tmp-") {
+			t.Errorf("temporário não removido: %s", e.Name())
+		}
+	}
+}
+
+func TestRemoveAndOpenErrors(t *testing.T) {
+	root := t.TempDir()
+	s, err := NewLocal(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(root, "dir", "sub"), 0o750); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Remove("dir"); err == nil || errors.Is(err, ErrNotFound) {
+		t.Errorf("remover diretório não vazio: erro = %v", err)
+	}
+	if f, err := s.Open("dir/sub"); err == nil {
+		// Abrir um diretório funciona no Linux; ler dele é que falha.
+		if _, rerr := f.Read(make([]byte, 1)); rerr == nil {
+			t.Error("ler um diretório deveria falhar")
+		}
+		_ = f.Close()
 	}
 }

@@ -1,0 +1,21 @@
+# Atualizações semanais de dependências (cada uma vira um PR que passa pelo CI).
+version: 2
+updates:
+  - package-ecosystem: gomod
+    directory: /
+    schedule:
+      interval: weekly
+    groups:
+      go-deps:
+        patterns: ["*"]
+
+  # Imagens base do Dockerfile (golang, alpine, distroless).
+  - package-ecosystem: docker
+    directory: /
+    schedule:
+      interval: weekly
+
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly

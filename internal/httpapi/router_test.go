@@ -373,3 +373,26 @@ func TestRecovery(t *testing.T) {
 		t.Errorf("panic deveria ser registrado no log:\n%s", logs)
 	}
 }
+
+// As rotas protegidas passam pelo auth.Middleware; sem usuário no contexto
+// (erro de configuração) os handlers respondem 401 em vez de seguir.
+func TestHandlersWithoutAuthenticatedUser(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	h := &handlers{}
+	for name, fn := range map[string]func(*gin.Context){
+		"me": h.me,
+		"requireUser": func(c *gin.Context) {
+			if _, ok := requireUser(c); ok {
+				t.Error("requireUser sem usuário deveria falhar")
+			}
+		},
+	} {
+		w := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(w)
+		c.Request = httptest.NewRequest(http.MethodGet, "/", nil)
+		fn(c)
+		if w.Code != http.StatusUnauthorized {
+			t.Errorf("%s: status = %d, esperado 401", name, w.Code)
+		}
+	}
+}

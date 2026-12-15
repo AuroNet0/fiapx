@@ -13,13 +13,13 @@ import (
 // writeFakeFrames cria n arquivos "PNG" falsos (conteúdo arbitrário) em dir.
 func writeFakeFrames(t *testing.T, dir string, n int) []string {
 	t.Helper()
-	if err := os.MkdirAll(dir, 0o755); err != nil {
+	if err := os.MkdirAll(dir, 0o750); err != nil {
 		t.Fatal(err)
 	}
 	files := make([]string, 0, n)
 	for i := 1; i <= n; i++ {
 		p := filepath.Join(dir, frameName(i))
-		if err := os.WriteFile(p, []byte("fake-png-"+frameName(i)), 0o644); err != nil {
+		if err := os.WriteFile(p, []byte("fake-png-"+frameName(i)), 0o600); err != nil {
 			t.Fatal(err)
 		}
 		files = append(files, p)
@@ -113,5 +113,36 @@ func TestCreateZipInvalidDestination(t *testing.T) {
 
 	if err := CreateZip(files, zipPath); err == nil {
 		t.Fatal("CreateZip() deveria falhar com destino inválido")
+	}
+}
+
+func TestRemoveIfExists(t *testing.T) {
+	dir := t.TempDir()
+	if err := removeIfExists(filepath.Join(dir, "nao-existe.zip")); err != nil {
+		t.Errorf("arquivo inexistente não é erro: %v", err)
+	}
+	// Diretório não vazio: os.Remove falha e o erro é devolvido.
+	busy := filepath.Join(dir, "ocupado")
+	if err := os.MkdirAll(filepath.Join(busy, "sub"), 0o750); err != nil {
+		t.Fatal(err)
+	}
+	if err := removeIfExists(busy); err == nil {
+		t.Error("remover diretório não vazio deveria falhar")
+	}
+}
+
+func TestAddFileToZipDirectoryEntry(t *testing.T) {
+	// Um diretório no lugar de um frame: abre, mas a cópia falha.
+	dir := t.TempDir()
+	zipPath := filepath.Join(dir, "out.zip")
+	frameDir := filepath.Join(dir, "frame_0001.png")
+	if err := os.Mkdir(frameDir, 0o750); err != nil {
+		t.Fatal(err)
+	}
+	if err := CreateZip([]string{frameDir}, zipPath); err == nil {
+		t.Error("diretório no lugar do frame deveria falhar")
+	}
+	if _, err := os.Stat(zipPath); !os.IsNotExist(err) {
+		t.Errorf("ZIP parcial deveria ser removido: %v", err)
 	}
 }

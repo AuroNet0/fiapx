@@ -34,3 +34,6 @@ go.work.sum
 .DS_Store
 __MACOSX/
 Thumbs.db
+coverage.out
+coverage.html
+coverage.txt

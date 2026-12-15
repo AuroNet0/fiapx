@@ -23,7 +23,7 @@ func IsHealthcheck(args []string) bool {
 }
 
 // CheckHealth faz GET em url e exige status 200.
-func CheckHealth(ctx context.Context, client *http.Client, url string) error {
+func CheckHealth(ctx context.Context, client *http.Client, url string) (err error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
 	if err != nil {
 		return err
@@ -32,7 +32,11 @@ func CheckHealth(ctx context.Context, client *http.Client, url string) error {
 	if err != nil {
 		return err
 	}
-	defer resp.Body.Close()
+	defer func() {
+		if cerr := resp.Body.Close(); cerr != nil && err == nil {
+			err = fmt.Errorf("fechar resposta: %w", cerr)
+		}
+	}()
 	if _, err := io.Copy(io.Discard, io.LimitReader(resp.Body, 1<<16)); err != nil {
 		return fmt.Errorf("ler resposta: %w", err)
 	}
@@ -49,7 +53,8 @@ func RunHealthcheck(port int, stderr io.Writer) int {
 	ctx, cancel := context.WithTimeout(context.Background(), healthcheckTimeout)
 	defer cancel()
 	if err := CheckHealth(ctx, &http.Client{Timeout: healthcheckTimeout}, url); err != nil {
-		fmt.Fprintf(stderr, "healthcheck %s: %v\n", url, err)
+		// Sem onde reportar se nem o stderr aceitar a escrita; o código de saída basta.
+		_, _ = fmt.Fprintf(stderr, "healthcheck %s: %v\n", url, err)
 		return 1
 	}
 	return 0

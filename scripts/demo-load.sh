@@ -6,7 +6,7 @@
 # acompanha os status até todos finalizarem, mostrando um resumo no fim.
 # Durante a execução, veja o dashboard em http://localhost:3000.
 #
-# Só precisa de sh e curl. Usa jq se estiver instalado; senão, sed.
+# Só precisa de sh e curl (funções em scripts/lib.sh).
 #
 # Variáveis (opcionais):
 #   N=10                       quantidade de vídeos
@@ -17,51 +17,27 @@
 #   TIMEOUT=300                segundos para esperar o processamento
 set -eu
 
+# shellcheck source=scripts/lib.sh
+. "$(dirname "$0")/lib.sh"
+
 N=${N:-10}
-API=${API:-http://localhost:8080}
 EMAIL=${EMAIL:-demo@example.com}
 PASSWORD=${PASSWORD:-demo-fiapx-123}
 SAMPLES=${SAMPLES:-samples}
 TIMEOUT=${TIMEOUT:-300}
 
-die() {
-	echo "erro: $*" >&2
-	exit 1
-}
-
-command -v curl >/dev/null 2>&1 || die "curl não encontrado"
+require_cmd curl
 case $N in '' | *[!0-9]*) die "N deve ser um número inteiro: $N" ;; esac
 [ "$N" -ge 1 ] || die "N deve ser maior que zero"
 for f in ok-5s.mp4 ok-12s.mp4 corrompido.mp4; do
 	[ -f "$SAMPLES/$f" ] || die "$SAMPLES/$f não existe; rode antes: make samples"
 done
 
-if command -v jq >/dev/null 2>&1; then
-	HAS_JQ=1
-else
-	HAS_JQ=0
-fi
-
-# json_get CAMPO: lê um JSON de um nível na entrada e imprime o valor do campo
-# (texto ou número). Sem jq, usa sed: suficiente para as respostas da api.
-json_get() {
-	if [ "$HAS_JQ" = 1 ]; then
-		jq -r --arg k "$1" '.[$k] // empty'
-	else
-		sed -n "s/.*\"$1\":\"\([^\"]*\)\".*/\1/p; t; s/.*\"$1\":\([0-9][0-9]*\).*/\1/p" | head -n 1
-	fi
-}
-
 TMP=$(mktemp -d)
 trap 'rm -rf "$TMP"' EXIT INT TERM
 
 # --- usuário ------------------------------------------------------------------
-# As chamadas decidem pelo status HTTP (-w %{http_code}), não pelo exit do curl:
-# assim um exit diferente de zero com a resposta já recebida não derruba o
-# script por causa do set -e.
-creds=$(printf '{"email":"%s","password":"%s"}' "$EMAIL" "$PASSWORD")
-code=$(curl -s -o "$TMP/register" -w '%{http_code}' -X POST "$API/auth/register" \
-	-H 'Content-Type: application/json' -d "$creds" || true)
+code=$(register "$EMAIL" "$PASSWORD" "$TMP/register")
 # Sem resposta HTTP (000 ou vazio): api fora do ar.
 case $code in '' | 000) die "api fora do ar em $API (rode: make up)" ;; esac
 case $code in
@@ -70,11 +46,7 @@ case $code in
 *) die "cadastro falhou (HTTP $code): $(cat "$TMP/register")" ;;
 esac
 
-code=$(curl -s -o "$TMP/login" -w '%{http_code}' -X POST "$API/auth/login" \
-	-H 'Content-Type: application/json' -d "$creds" || true)
-[ "$code" = 200 ] || die "login falhou (HTTP $code): $(cat "$TMP/login")"
-TOKEN=$(json_get access_token <"$TMP/login")
-[ -n "$TOKEN" ] || die "token ausente na resposta do login"
+TOKEN=$(login "$EMAIL" "$PASSWORD" "$TMP/login")
 
 # --- uploads em paralelo ------------------------------------------------------
 # O corrompido vai no meio do lote; os demais alternam entre 5s e 12s.

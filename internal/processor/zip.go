@@ -17,7 +17,7 @@ func CreateZip(files []string, zipPath string) (err error) {
 		return errors.New("criar ZIP: nenhum arquivo informado")
 	}
 
-	out, err := os.Create(zipPath)
+	out, err := os.Create(zipPath) //nolint:gosec // caminho gerado pelo próprio sistema (storage.Resolve / diretório temporário do job)
 	if err != nil {
 		return fmt.Errorf("criar ZIP: %w", err)
 	}
@@ -44,7 +44,7 @@ func CreateZip(files []string, zipPath string) (err error) {
 }
 
 func addFileToZip(zw *zip.Writer, path string) (err error) {
-	f, err := os.Open(path)
+	f, err := os.Open(path) //nolint:gosec // frames gerados pelo ffmpeg no diretório temporário do job
 	if err != nil {
 		return fmt.Errorf("abrir %s: %w", filepath.Base(path), err)
 	}

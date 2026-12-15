@@ -1,0 +1,214 @@
+# CI/CD do FIAP X.
+#
+# CI (pull requests, push na main e tags v*): lint, testes com cobertura,
+# integração (Postgres + RabbitMQ), segurança, e2e com o ambiente completo e
+# build das 3 imagens.
+#
+# CD (só push na main e tags v*, depois de todo o CI passar): publica as
+# imagens no GHCR e roda o Trivy nelas.
+#
+# Deploy em nuvem: omitido DE PROPÓSITO. O projeto tem custo zero (sem
+# serviços pagos); o artefato de entrega são as imagens publicadas no GHCR,
+# que rodam em qualquer host com Docker usando deploy/docker-compose.yml.
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+    tags: ["v*"]
+
+# Um push novo na mesma branch/PR cancela a execução anterior.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  GOLANGCI_LINT_VERSION: v2.16.0
+  COVER_MIN: "80"
+  COMPOSE: docker compose -f deploy/docker-compose.yml
+
+jobs:
+  lint:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+          cache: true
+      - name: gofmt
+        run: |
+          out=$(gofmt -l cmd internal)
+          if [ -n "$out" ]; then echo "Arquivos sem gofmt:"; echo "$out"; exit 1; fi
+      - name: go vet
+        run: go vet ./...
+      - name: golangci-lint
+        uses: golangci/golangci-lint-action@v9
+        with:
+          version: ${{ env.GOLANGCI_LINT_VERSION }}
+
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+          cache: true
+      - name: Testes unitários (race) e meta de cobertura
+        env:
+          RACE: -race
+        run: sh scripts/coverage.sh
+      - name: Relatório de cobertura
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: coverage
+          path: |
+            coverage.html
+            coverage.out
+          if-no-files-found: ignore
+
+  integration:
+    runs-on: ubuntu-latest
+    env:
+      TEST_DATABASE_URL: postgres://fiapx:fiapx@localhost:5432/fiapx?sslmode=disable
+      TEST_RABBITMQ_URL: amqp://fiapx:fiapx@localhost:5672/
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+          cache: true
+      - name: ffmpeg (teste de integração do extrator)
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg >/dev/null
+      - name: Sobe postgres e rabbitmq
+        run: $COMPOSE up -d --wait postgres rabbitmq
+      - name: Testes de integração
+        run: go test -race -count=1 ./internal/...
+      - name: Logs dos serviços
+        if: failure()
+        run: $COMPOSE logs --no-color postgres rabbitmq
+      - name: Derruba o ambiente
+        if: always()
+        run: $COMPOSE down -v
+
+  security:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: golang/govulncheck-action@v1
+        with:
+          go-version-file: go.mod
+          go-package: ./...
+
+  e2e:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - name: Sobe o ambiente completo
+        run: $COMPOSE up -d --build --wait --wait-timeout 300
+      - name: Vídeos de teste
+        run: make samples
+      - name: Teste ponta a ponta
+        run: make e2e
+      - name: Estado e logs dos serviços
+        if: failure()
+        run: |
+          $COMPOSE ps
+          $COMPOSE logs --no-color
+      - name: Derruba o ambiente
+        if: always()
+        run: $COMPOSE down -v
+
+  build:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        target: [api, worker, notifier]
+    steps:
+      - uses: actions/checkout@v7
+      - uses: docker/setup-buildx-action@v4
+      - name: Build ${{ matrix.target }} (sem push)
+        uses: docker/build-push-action@v7
+        with:
+          context: .
+          target: ${{ matrix.target }}
+          push: false
+          tags: fiapx-${{ matrix.target }}:ci
+          cache-from: type=gha,scope=${{ matrix.target }}
+          cache-to: type=gha,mode=max,scope=${{ matrix.target }}
+
+  # ---------------------------------------------------------------------------
+  # CD: publica no GHCR. Deploy em nuvem omitido de propósito (custo zero):
+  # as imagens publicadas são o artefato de entrega.
+  # ---------------------------------------------------------------------------
+  publish:
+    if: github.event_name == 'push'
+    needs: [lint, test, integration, security, e2e, build]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    strategy:
+      fail-fast: false
+      matrix:
+        target: [api, worker, notifier]
+    steps:
+      - uses: actions/checkout@v7
+      - name: Dono do repositório em minúsculas (exigência do GHCR)
+        id: owner
+        run: echo "name=${GITHUB_REPOSITORY_OWNER,,}" >> "$GITHUB_OUTPUT"
+      - uses: docker/setup-buildx-action@v4
+      - uses: docker/login-action@v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Tags da imagem
+        id: meta
+        uses: docker/metadata-action@v6
+        with:
+          images: ghcr.io/${{ steps.owner.outputs.name }}/fiapx-${{ matrix.target }}
+          # sha curto sempre; latest só na main; versão nas tags v*.
+          tags: |
+            type=sha,prefix=,format=short
+            type=raw,value=latest,enable={{is_default_branch}}
+            type=semver,pattern={{version}}
+            type=semver,pattern={{major}}.{{minor}}
+      - name: Build e push
+        id: push
+        uses: docker/build-push-action@v7
+        with:
+          context: .
+          target: ${{ matrix.target }}
+          push: true
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          cache-from: type=gha,scope=${{ matrix.target }}
+          cache-to: type=gha,mode=max,scope=${{ matrix.target }}
+      - name: Trivy (HIGH e CRITICAL, só relatório)
+        uses: aquasecurity/trivy-action@v0.36.0
+        env:
+          TRIVY_USERNAME: ${{ github.actor }}
+          TRIVY_PASSWORD: ${{ secrets.GITHUB_TOKEN }}
+        with:
+          image-ref: ghcr.io/${{ steps.owner.outputs.name }}/fiapx-${{ matrix.target }}@${{ steps.push.outputs.digest }}
+          severity: HIGH,CRITICAL
+          format: table
+          output: trivy.txt
+          # Por enquanto só reporta: não falha o pipeline.
+          exit-code: "0"
+      - name: Resumo do Trivy
+        if: always()
+        run: |
+          {
+            echo "### Trivy: fiapx-${{ matrix.target }} (HIGH, CRITICAL)"
+            echo '```'
+            cat trivy.txt 2>/dev/null || echo "sem relatório"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"

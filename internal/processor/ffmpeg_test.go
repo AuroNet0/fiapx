@@ -32,7 +32,7 @@ func (f *fakeRunner) run(_ context.Context, name string, args ...string) ([]byte
 	}
 	outDir := filepath.Dir(args[len(args)-1])
 	for i := 1; i <= f.frames; i++ {
-		if err := os.WriteFile(filepath.Join(outDir, frameName(i)), []byte("png"), 0o644); err != nil {
+		if err := os.WriteFile(filepath.Join(outDir, frameName(i)), []byte("png"), 0o600); err != nil {
 			return nil, err
 		}
 	}
@@ -183,7 +183,7 @@ func TestExtractFramesParentCancelled(t *testing.T) {
 func TestExtractFramesInvalidOutputDir(t *testing.T) {
 	// Um arquivo comum no lugar do diretório impede o MkdirAll.
 	file := filepath.Join(t.TempDir(), "arquivo")
-	if err := os.WriteFile(file, nil, 0o644); err != nil {
+	if err := os.WriteFile(file, nil, 0o600); err != nil {
 		t.Fatal(err)
 	}
 	fake := &fakeRunner{frames: 1}

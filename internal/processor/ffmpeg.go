@@ -23,9 +23,16 @@ const maxOutputInError = 2048
 // (stdout + stderr). Existe para permitir testes sem o ffmpeg instalado.
 type CommandRunner func(ctx context.Context, name string, args ...string) ([]byte, error)
 
+// execWaitDelay limita quanto ExecRunner espera os pipes de saída fecharem
+// depois que o contexto mata o processo: um processo filho que herdou os pipes
+// não deixa a chamada presa além disso.
+const execWaitDelay = 2 * time.Second
+
 // ExecRunner é o CommandRunner real, baseado em exec.CommandContext.
 func ExecRunner(ctx context.Context, name string, args ...string) ([]byte, error) {
-	return exec.CommandContext(ctx, name, args...).CombinedOutput()
+	cmd := exec.CommandContext(ctx, name, args...) //nolint:gosec // binário vem da configuração (FFMPEG_PATH) e os argumentos são montados pelo código, sem shell
+	cmd.WaitDelay = execWaitDelay
+	return cmd.CombinedOutput()
 }
 
 var _ FrameExtractor = (*FFmpegExtractor)(nil)
@@ -59,7 +66,7 @@ func NewFFmpegExtractor(path string, fps int, timeout time.Duration, run Command
 
 // ExtractFrames extrai os frames de videoPath como PNG em outputDir.
 func (e *FFmpegExtractor) ExtractFrames(ctx context.Context, videoPath, outputDir string) ([]string, error) {
-	if err := os.MkdirAll(outputDir, 0o755); err != nil {
+	if err := os.MkdirAll(outputDir, 0o750); err != nil {
 		return nil, fmt.Errorf("criar diretório de frames: %w", err)
 	}
 
@@ -84,7 +91,7 @@ func (e *FFmpegExtractor) ExtractFrames(ctx context.Context, videoPath, outputDi
 		if ctxErr := ctx.Err(); ctxErr != nil {
 			return nil, fmt.Errorf("extração cancelada: %w", ctxErr)
 		}
-		return nil, fmt.Errorf("%w: %v: %s", ErrExtraction, err, truncate(output, maxOutputInError))
+		return nil, fmt.Errorf("%w: %w: %s", ErrExtraction, err, truncate(output, maxOutputInError))
 	}
 
 	frames, err := filepath.Glob(filepath.Join(outputDir, "frame_*.png"))

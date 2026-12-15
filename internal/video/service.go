@@ -94,7 +94,7 @@ func (s *Service) Upload(ctx context.Context, userID uuid.UUID, originalName str
 			s.log.Error("falha ao remover registro após erro na fila", "video_id", v.ID, "error", delErr)
 		}
 		s.removeFile(rel, v.ID)
-		return Video{}, fmt.Errorf("%w: %v", ErrQueueUnavailable, err)
+		return Video{}, fmt.Errorf("%w: %w", ErrQueueUnavailable, err)
 	}
 
 	return created, nil
