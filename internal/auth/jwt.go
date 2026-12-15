@@ -82,7 +82,7 @@ func (m *JWTManager) Validate(token string) (Claims, error) {
 		jwt.WithTimeFunc(m.now),
 	)
 	if err != nil {
-		return Claims{}, fmt.Errorf("%w: %v", ErrInvalidToken, err)
+		return Claims{}, fmt.Errorf("%w: %w", ErrInvalidToken, err)
 	}
 
 	id, err := uuid.Parse(claims.Subject)

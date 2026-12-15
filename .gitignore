@@ -8,7 +8,7 @@
 *.dylib
 *.test
 *.out
-coverage.*
+/coverage.*
 
 # Workspace Go
 go.work

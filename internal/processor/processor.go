@@ -68,7 +68,7 @@ func (p *Processor) Process(ctx context.Context, jobID uuid.UUID, videoPath, zip
 		return Result{}, err
 	}
 
-	if err := os.MkdirAll(filepath.Dir(zipPath), 0o755); err != nil {
+	if err := os.MkdirAll(filepath.Dir(zipPath), 0o750); err != nil {
 		return Result{}, fmt.Errorf("criar diretório do ZIP: %w", err)
 	}
 	if err := CreateZip(frames, zipPath); err != nil {

@@ -61,7 +61,7 @@ func NewLocal(root string) (*Local, error) {
 		return nil, fmt.Errorf("storage: resolver raiz: %w", err)
 	}
 	for _, dir := range []string{uploadsDir, outputsDir} {
-		if err := os.MkdirAll(filepath.Join(abs, dir), 0o755); err != nil {
+		if err := os.MkdirAll(filepath.Join(abs, dir), 0o750); err != nil {
 			return nil, fmt.Errorf("storage: criar %s: %w", dir, err)
 		}
 	}
@@ -93,7 +93,7 @@ func (s *Local) Save(rel string, r io.Reader) (written int64, err error) {
 		return 0, err
 	}
 	dir := filepath.Dir(dst)
-	if err := os.MkdirAll(dir, 0o755); err != nil {
+	if err := os.MkdirAll(dir, 0o750); err != nil {
 		return 0, fmt.Errorf("storage: criar diretório: %w", err)
 	}
 
@@ -132,7 +132,7 @@ func (s *Local) Open(rel string) (File, error) {
 	if err != nil {
 		return nil, err
 	}
-	f, err := os.Open(p)
+	f, err := os.Open(p) //nolint:gosec // p vem de Resolve, que rejeita caminhos fora da raiz (filepath.IsLocal)
 	if err != nil {
 		if errors.Is(err, fs.ErrNotExist) {
 			return nil, fmt.Errorf("%w: %s", ErrNotFound, rel)

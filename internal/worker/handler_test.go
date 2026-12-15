@@ -326,7 +326,7 @@ func TestPermanentErrors(t *testing.T) {
 			if strings.Contains(ev.Error, "moov") || strings.Contains(e.store.failedMsg[v.ID], "moov") {
 				t.Error("detalhe técnico vazou para o banco/evento")
 			}
-			if procErr != processor.ErrNoFrames && !strings.Contains(e.logs.String(), "moov atom not found") {
+			if !errors.Is(procErr, processor.ErrNoFrames) && !strings.Contains(e.logs.String(), "moov atom not found") {
 				t.Error("detalhe técnico deveria estar no log")
 			}
 		})

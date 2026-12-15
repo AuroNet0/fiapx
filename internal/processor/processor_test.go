@@ -26,12 +26,12 @@ func (f *fakeExtractor) ExtractFrames(_ context.Context, videoPath, outputDir st
 		return nil, f.err
 	}
 	files := make([]string, 0, f.frames)
-	if err := os.MkdirAll(outputDir, 0o755); err != nil {
+	if err := os.MkdirAll(outputDir, 0o750); err != nil {
 		return nil, err
 	}
 	for i := 1; i <= f.frames; i++ {
 		p := filepath.Join(outputDir, frameName(i))
-		if err := os.WriteFile(p, []byte("png"), 0o644); err != nil {
+		if err := os.WriteFile(p, []byte("png"), 0o600); err != nil {
 			return nil, err
 		}
 		files = append(files, p)
@@ -142,7 +142,7 @@ func TestProcessNilJobID(t *testing.T) {
 func TestProcessInvalidZipDir(t *testing.T) {
 	root := t.TempDir()
 	blocker := filepath.Join(root, "arquivo")
-	if err := os.WriteFile(blocker, nil, 0o644); err != nil {
+	if err := os.WriteFile(blocker, nil, 0o600); err != nil {
 		t.Fatal(err)
 	}
 	p, err := New(&fakeExtractor{frames: 1}, filepath.Join(root, "tmp"))

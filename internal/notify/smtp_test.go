@@ -21,6 +21,9 @@ type fakeSMTP struct {
 	ln          net.Listener
 	requireAuth bool
 	rcptCode    int  // 0 = 250
+	mailCode    int  // 0 = 250
+	dataCode    int  // 0 = 354 (aceita o DATA)
+	authCode    int  // 0 = 235
 	silent      bool // aceita a conexão e não responde (testa timeout)
 
 	mu   sync.Mutex
@@ -30,13 +33,18 @@ type fakeSMTP struct {
 	data string
 }
 
-func newFakeSMTP(t *testing.T) *fakeSMTP {
+// newFakeSMTP sobe o servidor falso. As opções são aplicadas antes de aceitar
+// conexões (alterar os campos depois seria uma corrida com a goroutine).
+func newFakeSMTP(t *testing.T, opts ...func(*fakeSMTP)) *fakeSMTP {
 	t.Helper()
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
 	}
 	s := &fakeSMTP{ln: ln}
+	for _, opt := range opts {
+		opt(s)
+	}
 	t.Cleanup(func() { _ = ln.Close() })
 	go func() {
 		for {
@@ -57,7 +65,7 @@ func (s *fakeSMTP) cfg() config.SMTPConfig {
 }
 
 func (s *fakeSMTP) serve(conn net.Conn) {
-	defer conn.Close()
+	defer func() { _ = conn.Close() }() // fim da sessão; o cliente pode já ter fechado
 	if s.silent {
 		_, _ = bufio.NewReader(conn).ReadByte() // espera o cliente desistir
 		return
@@ -85,10 +93,18 @@ func (s *fakeSMTP) serve(conn net.Conn) {
 			parts := strings.Fields(arg)
 			dec, _ := base64.StdEncoding.DecodeString(parts[len(parts)-1])
 			s.auth = string(dec)
-			reply("235 ok")
+			if s.authCode != 0 {
+				reply(strconv.Itoa(s.authCode) + " credenciais inválidas")
+			} else {
+				reply("235 ok")
+			}
 		case "MAIL":
 			s.from = arg
-			reply("250 ok")
+			if s.mailCode != 0 {
+				reply(strconv.Itoa(s.mailCode) + " remetente recusado")
+			} else {
+				reply("250 ok")
+			}
 		case "RCPT":
 			s.rcpt = arg
 			if s.rcptCode != 0 {
@@ -97,6 +113,10 @@ func (s *fakeSMTP) serve(conn net.Conn) {
 				reply("250 ok")
 			}
 		case "DATA":
+			if s.dataCode != 0 {
+				reply(strconv.Itoa(s.dataCode) + " recusado")
+				break
+			}
 			reply("354 manda")
 			s.mu.Unlock()
 			b, err := tp.ReadDotBytes()
@@ -153,8 +173,7 @@ func TestSMTPSendWithoutAuth(t *testing.T) {
 }
 
 func TestSMTPSendWithPlainAuth(t *testing.T) {
-	srv := newFakeSMTP(t)
-	srv.requireAuth = true
+	srv := newFakeSMTP(t, func(s *fakeSMTP) { s.requireAuth = true })
 	cfg := srv.cfg()
 	cfg.Username, cfg.Password = "usuario", "segredo"
 	s, err := NewSMTPSender(cfg)
@@ -171,8 +190,7 @@ func TestSMTPSendWithPlainAuth(t *testing.T) {
 
 func TestSMTPSendErrors(t *testing.T) {
 	t.Run("servidor recusa o destinatário", func(t *testing.T) {
-		srv := newFakeSMTP(t)
-		srv.rcptCode = 451
+		srv := newFakeSMTP(t, func(s *fakeSMTP) { s.rcptCode = 451 })
 		s, _ := NewSMTPSender(srv.cfg())
 		err := s.Send(context.Background(), testMsg)
 		if err == nil || !strings.Contains(err.Error(), "RCPT TO") {
@@ -189,8 +207,7 @@ func TestSMTPSendErrors(t *testing.T) {
 		}
 	})
 	t.Run("servidor mudo respeita o timeout", func(t *testing.T) {
-		srv := newFakeSMTP(t)
-		srv.silent = true
+		srv := newFakeSMTP(t, func(s *fakeSMTP) { s.silent = true })
 		cfg := srv.cfg()
 		cfg.Timeout = 200 * time.Millisecond
 		s, _ := NewSMTPSender(cfg)
@@ -201,8 +218,7 @@ func TestSMTPSendErrors(t *testing.T) {
 		}
 	})
 	t.Run("contexto cancelado interrompe", func(t *testing.T) {
-		srv := newFakeSMTP(t)
-		srv.silent = true
+		srv := newFakeSMTP(t, func(s *fakeSMTP) { s.silent = true })
 		cfg := srv.cfg()
 		cfg.Timeout = time.Minute
 		s, _ := NewSMTPSender(cfg)
@@ -241,5 +257,48 @@ func TestNewSMTPSenderValidation(t *testing.T) {
 	}
 	if _, err := NewSMTPSender(ok); err != nil {
 		t.Errorf("config válida: %v", err)
+	}
+}
+
+func TestSMTPServerRejections(t *testing.T) {
+	tests := []struct {
+		name   string
+		srvOpt func(*fakeSMTP)
+		cfgOpt func(*config.SMTPConfig)
+		step   string
+	}{
+		{"remetente recusado", func(s *fakeSMTP) { s.mailCode = 550 }, nil, "MAIL FROM"},
+		{"DATA recusado", func(s *fakeSMTP) { s.dataCode = 554 }, nil, "DATA"},
+		{"autenticação recusada",
+			func(s *fakeSMTP) { s.requireAuth, s.authCode = true, 535 },
+			func(cfg *config.SMTPConfig) { cfg.Username, cfg.Password = "usuario", "errada" },
+			"autenticar"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			srv := newFakeSMTP(t, tt.srvOpt)
+			cfg := srv.cfg()
+			if tt.cfgOpt != nil {
+				tt.cfgOpt(&cfg)
+			}
+			s, err := NewSMTPSender(cfg)
+			if err != nil {
+				t.Fatal(err)
+			}
+			err = s.Send(context.Background(), testMsg)
+			if err == nil || !strings.Contains(err.Error(), tt.step) {
+				t.Errorf("erro = %v, esperado falha em %s", err, tt.step)
+			}
+		})
+	}
+}
+
+func TestIgnoreClosed(t *testing.T) {
+	if ignoreClosed(net.ErrClosed) != nil || ignoreClosed(nil) != nil {
+		t.Error("net.ErrClosed e nil deveriam ser ignorados")
+	}
+	other := errors.New("outro")
+	if !errors.Is(ignoreClosed(other), other) {
+		t.Error("outros erros deveriam ser mantidos")
 	}
 }

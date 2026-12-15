@@ -4,6 +4,7 @@
 COMPOSE    := docker compose -f deploy/docker-compose.yml
 GO_VERSION := 1.27.5
 N          ?= 10
+COVER_MIN  ?= 80
 PKGS       := ./...
 FMT_DIRS   := cmd internal
 
@@ -13,7 +14,7 @@ else
   GO_RUN :=
 endif
 
-.PHONY: help up down logs ps test lint reset samples demo
+.PHONY: help up down logs ps test lint cover reset samples demo e2e
 
 help: ## Lista os alvos disponíveis
 	@grep -E '^[a-z]+:.*## ' $(MAKEFILE_LIST) | awk -F':.*## ' '{printf "  %-8s %s\n", $$1, $$2}'
@@ -36,6 +37,9 @@ test: ## Testes unitários
 lint: ## go vet + verificação de formatação (gofmt)
 	$(GO_RUN) sh -c 'go vet $(PKGS) && out=$$(gofmt -l $(FMT_DIRS)) && if [ -n "$$out" ]; then echo "Arquivos sem gofmt:"; echo "$$out"; exit 1; fi'
 
+cover: ## Cobertura dos pacotes internal/ (coverage.out e coverage.html); falha abaixo de COVER_MIN
+	$(GO_RUN) env COVER_MIN=$(COVER_MIN) sh scripts/coverage.sh
+
 reset: ## Derruba o ambiente e APAGA os volumes (banco, filas, vídeos)
 	$(COMPOSE) down -v
 
@@ -44,3 +48,6 @@ samples: ## Gera vídeos de teste em samples/ (usa a imagem do worker)
 
 demo: ## Carga de demonstração: envia N vídeos (padrão 10) e acompanha até o fim (ex.: make demo N=30)
 	N=$(N) sh scripts/demo-load.sh
+
+e2e: ## Teste ponta a ponta contra o ambiente do compose (make up + make samples antes)
+	sh scripts/e2e.sh

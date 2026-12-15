@@ -363,7 +363,7 @@ func TestGetVideo(t *testing.T) {
 
 func TestDownloadVideo(t *testing.T) {
 	zip := filepath.Join(t.TempDir(), "frames.zip")
-	if err := os.WriteFile(zip, []byte("PK\x03\x04conteudo-zip"), 0o644); err != nil {
+	if err := os.WriteFile(zip, []byte("PK\x03\x04conteudo-zip"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	done := video.Video{ID: uuid.New(), UserID: testUser, OriginalName: `ma"l\icioso.mp4`, Status: video.StatusCompleted}
@@ -396,7 +396,7 @@ func TestDownloadVideo(t *testing.T) {
 
 func TestDownloadRange(t *testing.T) {
 	zip := filepath.Join(t.TempDir(), "frames.zip")
-	if err := os.WriteFile(zip, []byte("0123456789"), 0o644); err != nil {
+	if err := os.WriteFile(zip, []byte("0123456789"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	done := video.Video{ID: uuid.New(), UserID: testUser, Status: video.StatusCompleted}

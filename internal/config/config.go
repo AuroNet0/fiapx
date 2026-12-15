@@ -105,8 +105,8 @@ const (
 	DefaultHTTPPort          = 8080
 	DefaultMaxUploadBytes    = 500 << 20 // 500 MB
 	DefaultUploadTimeout     = 15 * time.Minute
-	DefaultDatabaseURL       = "postgres://fiapx:fiapx@localhost:5432/fiapx?sslmode=disable"
-	DefaultRabbitMQURL       = "amqp://guest:guest@localhost:5672/"
+	DefaultDatabaseURL       = "postgres://fiapx:fiapx@localhost:5432/fiapx?sslmode=disable" //nolint:gosec // credencial do ambiente local de desenvolvimento (docker compose); fora dele vem de DATABASE_URL
+	DefaultRabbitMQURL       = "amqp://guest:guest@localhost:5672/"                          //nolint:gosec // credencial padrão local do RabbitMQ; fora do ambiente local vem de RABBITMQ_URL
 	DefaultDataDir           = "./data"
 	DefaultFFmpegPath        = "ffmpeg"
 	DefaultFramesPerSecond   = 1

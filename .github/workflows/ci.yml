@@ -1,0 +1,216 @@
+# CI/CD do FIAP X.
+#
+# CI (pull requests, push na main e tags v*): lint, testes com cobertura,
+# integração (Postgres + RabbitMQ), segurança, e2e com o ambiente completo e
+# build das 3 imagens.
+#
+# CD (só push na main e tags v*, depois de todo o CI passar): publica as
+# imagens no GHCR e roda o Trivy nelas.
+#
+# Deploy em nuvem: omitido DE PROPÓSITO. O projeto tem custo zero (sem
+# serviços pagos); o artefato de entrega são as imagens publicadas no GHCR,
+# que rodam em qualquer host com Docker usando deploy/docker-compose.yml.
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+    tags: ["v*"]
+
+# Um push novo na mesma branch/PR cancela a execução anterior.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+# As actions são fixadas pelo SHA do commit (a versão fica no comentário): uma
+# tag movida não muda o que roda aqui. O dependabot atualiza SHA e comentário.
+permissions:
+  contents: read
+
+env:
+  GOLANGCI_LINT_VERSION: v2.16.0
+  COVER_MIN: "80"
+  COMPOSE: docker compose -f deploy/docker-compose.yml
+
+jobs:
+  lint:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: true
+      - name: gofmt
+        run: |
+          out=$(gofmt -l cmd internal)
+          if [ -n "$out" ]; then echo "Arquivos sem gofmt:"; echo "$out"; exit 1; fi
+      - name: go vet
+        run: go vet ./...
+      - name: golangci-lint
+        uses: golangci/golangci-lint-action@ba0d7d2ec06a0ea1cb5fa41b2e4a3ab91d21278a # v9.3.0
+        with:
+          version: ${{ env.GOLANGCI_LINT_VERSION }}
+
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: true
+      - name: Testes unitários (race) e meta de cobertura
+        env:
+          RACE: -race
+        run: sh scripts/coverage.sh
+      - name: Relatório de cobertura
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: coverage
+          path: |
+            coverage.html
+            coverage.out
+          if-no-files-found: ignore
+
+  integration:
+    runs-on: ubuntu-latest
+    env:
+      TEST_DATABASE_URL: postgres://fiapx:fiapx@localhost:5432/fiapx?sslmode=disable
+      TEST_RABBITMQ_URL: amqp://fiapx:fiapx@localhost:5672/
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: true
+      - name: ffmpeg (teste de integração do extrator)
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg >/dev/null
+      - name: Sobe postgres e rabbitmq
+        run: $COMPOSE up -d --wait postgres rabbitmq
+      - name: Testes de integração
+        run: go test -race -count=1 ./internal/...
+      - name: Logs dos serviços
+        if: failure()
+        run: $COMPOSE logs --no-color postgres rabbitmq
+      - name: Derruba o ambiente
+        if: always()
+        run: $COMPOSE down -v
+
+  security:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: golang/govulncheck-action@032d45514ae346b1db93c04b0c90b841c370344f # v1.1.0
+        with:
+          go-version-file: go.mod
+          go-package: ./...
+
+  e2e:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Sobe o ambiente completo
+        run: $COMPOSE up -d --build --wait --wait-timeout 300
+      - name: Vídeos de teste
+        run: make samples
+      - name: Teste ponta a ponta
+        run: make e2e
+      - name: Estado e logs dos serviços
+        if: failure()
+        run: |
+          $COMPOSE ps
+          $COMPOSE logs --no-color
+      - name: Derruba o ambiente
+        if: always()
+        run: $COMPOSE down -v
+
+  build:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        target: [api, worker, notifier]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - name: Build ${{ matrix.target }} (sem push)
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          target: ${{ matrix.target }}
+          push: false
+          tags: fiapx-${{ matrix.target }}:ci
+          cache-from: type=gha,scope=${{ matrix.target }}
+          cache-to: type=gha,mode=max,scope=${{ matrix.target }}
+
+  # ---------------------------------------------------------------------------
+  # CD: publica no GHCR. Deploy em nuvem omitido de propósito (custo zero):
+  # as imagens publicadas são o artefato de entrega.
+  # ---------------------------------------------------------------------------
+  publish:
+    if: github.event_name == 'push'
+    needs: [lint, test, integration, security, e2e, build]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    strategy:
+      fail-fast: false
+      matrix:
+        target: [api, worker, notifier]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Dono do repositório em minúsculas (exigência do GHCR)
+        id: owner
+        run: echo "name=${GITHUB_REPOSITORY_OWNER,,}" >> "$GITHUB_OUTPUT"
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Tags da imagem
+        id: meta
+        uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6.2.0
+        with:
+          images: ghcr.io/${{ steps.owner.outputs.name }}/fiapx-${{ matrix.target }}
+          # sha curto sempre; latest só na main; versão nas tags v*.
+          tags: |
+            type=sha,prefix=,format=short
+            type=raw,value=latest,enable={{is_default_branch}}
+            type=semver,pattern={{version}}
+            type=semver,pattern={{major}}.{{minor}}
+      - name: Build e push
+        id: push
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          target: ${{ matrix.target }}
+          push: true
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          cache-from: type=gha,scope=${{ matrix.target }}
+          cache-to: type=gha,mode=max,scope=${{ matrix.target }}
+      - name: Trivy (HIGH e CRITICAL, só relatório)
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        env:
+          TRIVY_USERNAME: ${{ github.actor }}
+          TRIVY_PASSWORD: ${{ secrets.GITHUB_TOKEN }}
+        with:
+          image-ref: ghcr.io/${{ steps.owner.outputs.name }}/fiapx-${{ matrix.target }}@${{ steps.push.outputs.digest }}
+          severity: HIGH,CRITICAL
+          format: table
+          output: trivy.txt
+          # Por enquanto só reporta: não falha o pipeline.
+          exit-code: "0"
+      - name: Resumo do Trivy
+        if: always()
+        run: |
+          {
+            echo "### Trivy: fiapx-${{ matrix.target }} (HIGH, CRITICAL)"
+            echo '```'
+            cat trivy.txt 2>/dev/null || echo "sem relatório"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"

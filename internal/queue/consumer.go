@@ -180,9 +180,9 @@ func (c *Consumer) session(ctx, jobCtx context.Context, cancelJobs context.Cance
 		c.waitJobs(workersDone, cancelJobs)
 		return true, nil
 	case amqpErr := <-connClosed:
-		return true, fmt.Errorf("conexão encerrada: %v", amqpErr)
+		return true, closedError("conexão encerrada", amqpErr)
 	case amqpErr := <-chClosed:
-		return true, fmt.Errorf("canal encerrado: %v", amqpErr)
+		return true, closedError("canal encerrado", amqpErr)
 	case <-workersDone:
 		return true, errors.New("consumo encerrado pelo broker")
 	}
@@ -251,4 +251,13 @@ func AttemptFromHeaders(h amqp.Table) int {
 		return 1
 	}
 	return int(n) + 1
+}
+
+// closedError descreve o fechamento da conexão ou do canal. O RabbitMQ manda
+// nil quando o fechamento é limpo (sem *amqp.Error).
+func closedError(what string, amqpErr *amqp.Error) error {
+	if amqpErr == nil {
+		return errors.New(what)
+	}
+	return fmt.Errorf("%s: %w", what, amqpErr)
 }
