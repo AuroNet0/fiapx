@@ -22,6 +22,7 @@ type Config struct {
 	Worker    WorkerConfig
 	JWT       JWTConfig
 	SMTP      SMTPConfig
+	Notifier  NotifierConfig
 }
 
 // HTTPConfig configura o servidor HTTP da api.
@@ -82,6 +83,13 @@ type SMTPConfig struct {
 	Username string
 	Password string
 	From     string
+	// Timeout limita a conexão e a conversa SMTP inteira de um envio.
+	Timeout time.Duration
+}
+
+// NotifierConfig configura o consumo da fila video.failed.
+type NotifierConfig struct {
+	Concurrency int
 }
 
 // Valores padrão, pensados para rodar localmente com o docker-compose.
@@ -103,11 +111,13 @@ const (
 	DefaultWorkerShutdown      = 30 * time.Second
 	// DevJWTSecret é o segredo usado no .env.example e no docker-compose,
 	// apenas para desenvolvimento local. JWT_SECRET não tem valor padrão.
-	DevJWTSecret    = "dev-secret-change-me"
-	DefaultJWTTTL   = 24 * time.Hour
-	DefaultSMTPHost = "localhost"
-	DefaultSMTPPort = 1025
-	DefaultSMTPFrom = "FIAP X <noreply@fiapx.local>"
+	DevJWTSecret               = "dev-secret-change-me"
+	DefaultJWTTTL              = 24 * time.Hour
+	DefaultSMTPHost            = "localhost"
+	DefaultSMTPPort            = 1025
+	DefaultSMTPFrom            = "FIAP X <noreply@fiapx.local>"
+	DefaultSMTPTimeout         = 10 * time.Second
+	DefaultNotifierConcurrency = 1
 )
 
 // Load lê a configuração das variáveis de ambiente do processo.
@@ -156,6 +166,10 @@ func load(lookup lookupFunc) (Config, error) {
 			Username: r.string("SMTP_USERNAME", ""),
 			Password: r.string("SMTP_PASSWORD", ""),
 			From:     r.string("SMTP_FROM", DefaultSMTPFrom),
+			Timeout:  r.duration("SMTP_TIMEOUT", DefaultSMTPTimeout),
+		},
+		Notifier: NotifierConfig{
+			Concurrency: r.int("NOTIFIER_CONCURRENCY", DefaultNotifierConcurrency),
 		},
 	}
 
@@ -185,6 +199,12 @@ func (c Config) validate() error {
 	}
 	if !validPort(c.SMTP.Port) {
 		errs = append(errs, fmt.Errorf("SMTP_PORT fora do intervalo 1-65535: %d", c.SMTP.Port))
+	}
+	if c.SMTP.Timeout <= 0 {
+		errs = append(errs, fmt.Errorf("SMTP_TIMEOUT deve ser maior que zero: %s", c.SMTP.Timeout))
+	}
+	if c.Notifier.Concurrency <= 0 {
+		errs = append(errs, fmt.Errorf("NOTIFIER_CONCURRENCY deve ser maior que zero: %d", c.Notifier.Concurrency))
 	}
 	if c.Processor.FramesPerSecond <= 0 {
 		errs = append(errs, fmt.Errorf("FRAMES_PER_SECOND deve ser maior que zero: %d", c.Processor.FramesPerSecond))

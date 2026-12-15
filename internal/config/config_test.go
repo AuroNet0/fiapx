@@ -44,6 +44,8 @@ func TestLoadDefaults(t *testing.T) {
 		{"SMTP.Username", cfg.SMTP.Username, ""},
 		{"SMTP.Password", cfg.SMTP.Password, ""},
 		{"SMTP.From", cfg.SMTP.From, DefaultSMTPFrom},
+		{"SMTP.Timeout", cfg.SMTP.Timeout, DefaultSMTPTimeout},
+		{"Notifier.Concurrency", cfg.Notifier.Concurrency, DefaultNotifierConcurrency},
 	}
 	for _, c := range checks {
 		if c.got != c.want {
@@ -87,6 +89,8 @@ func TestLoadFromEnv(t *testing.T) {
 		"SMTP_USERNAME":           "user",
 		"SMTP_PASSWORD":           "pass",
 		"SMTP_FROM":               "x@y.z",
+		"SMTP_TIMEOUT":            "5s",
+		"NOTIFIER_CONCURRENCY":    "3",
 	}
 
 	cfg, err := load(envLookup(env))
@@ -103,7 +107,8 @@ func TestLoadFromEnv(t *testing.T) {
 		Processor: ProcessorConfig{FFmpegPath: "/usr/bin/ffmpeg", FramesPerSecond: 2, FFmpegTimeout: 90 * time.Second},
 		Worker:    WorkerConfig{Concurrency: 4, MaxDeliveryAttempts: 5, ShutdownTimeout: 45 * time.Second},
 		JWT:       JWTConfig{Secret: "segredo", TTL: time.Hour},
-		SMTP:      SMTPConfig{Host: "mailpit", Port: 2525, Username: "user", Password: "pass", From: "x@y.z"},
+		SMTP:      SMTPConfig{Host: "mailpit", Port: 2525, Username: "user", Password: "pass", From: "x@y.z", Timeout: 5 * time.Second},
+		Notifier:  NotifierConfig{Concurrency: 3},
 	}
 	if cfg != want {
 		t.Errorf("load() =\n%+v\nesperado\n%+v", cfg, want)
@@ -132,6 +137,8 @@ func TestLoadInvalidValues(t *testing.T) {
 		{"porta não numérica", map[string]string{"HTTP_PORT": "abc"}, "HTTP_PORT deve ser um número inteiro"},
 		{"porta fora do intervalo", map[string]string{"HTTP_PORT": "70000"}, "HTTP_PORT fora do intervalo"},
 		{"porta smtp zero", map[string]string{"SMTP_PORT": "0"}, "SMTP_PORT fora do intervalo"},
+		{"timeout smtp zero", map[string]string{"SMTP_TIMEOUT": "0s"}, "SMTP_TIMEOUT deve ser maior que zero"},
+		{"concorrência do notifier zero", map[string]string{"NOTIFIER_CONCURRENCY": "0"}, "NOTIFIER_CONCURRENCY deve ser maior que zero"},
 		{"timeout inválido", map[string]string{"FFMPEG_TIMEOUT": "dez minutos"}, "FFMPEG_TIMEOUT deve ser uma duração"},
 		{"timeout negativo", map[string]string{"FFMPEG_TIMEOUT": "-1s"}, "FFMPEG_TIMEOUT deve ser maior que zero"},
 		{"fps zero", map[string]string{"FRAMES_PER_SECOND": "0"}, "FRAMES_PER_SECOND deve ser maior que zero"},

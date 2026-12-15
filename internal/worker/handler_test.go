@@ -72,8 +72,8 @@ func (s *fakeStore) MarkProcessing(_ context.Context, id uuid.UUID) (video.Video
 	if !ok {
 		return video.Video{}, video.ErrNotFound
 	}
-	if v.Status == video.StatusCompleted {
-		return v, video.ErrAlreadyCompleted
+	if v.Status == video.StatusCompleted || v.Status == video.StatusFailed {
+		return v, video.ErrAlreadyFinished
 	}
 	v.Status = video.StatusProcessing
 	v.Attempts++
@@ -233,15 +233,34 @@ func TestSuccess(t *testing.T) {
 	}
 }
 
-func TestIdempotentAlreadyCompleted(t *testing.T) {
+func TestIdempotentAlreadyFinished(t *testing.T) {
+	for _, status := range []video.Status{video.StatusCompleted, video.StatusFailed} {
+		t.Run(string(status), func(t *testing.T) {
+			e := newEnv(t)
+			v := e.store.add(status)
+			d := job(t, v.ID, 1) // mensagem duplicada: nova entrega, não retry
+
+			e.h.Handle(context.Background(), d)
+
+			if d.action() != "ack" || e.proc.calls != 0 || len(e.files.removed) != 0 {
+				t.Errorf("ação = %q, processamentos = %d, remoções = %v", d.action(), e.proc.calls, e.files.removed)
+			}
+			if len(e.events.events) != 0 || e.store.videos[v.ID].Status != status {
+				t.Errorf("não deveria gerar evento (2º e-mail) nem mudar o status: eventos = %d, status = %s",
+					len(e.events.events), e.store.videos[v.ID].Status)
+			}
+		})
+	}
+}
+
+// Uma nova tentativa transitória encontra o vídeo em PROCESSANDO e segue.
+func TestRetryOfProcessingVideoContinues(t *testing.T) {
 	e := newEnv(t)
-	v := e.store.add(video.StatusCompleted)
+	v := e.store.add(video.StatusProcessing)
 	d := job(t, v.ID, 2)
-
 	e.h.Handle(context.Background(), d)
-
-	if d.action() != "ack" || e.proc.calls != 0 || len(e.files.removed) != 0 {
-		t.Errorf("ação = %q, processamentos = %d, remoções = %v", d.action(), e.proc.calls, e.files.removed)
+	if d.action() != "ack" || e.proc.calls != 1 || e.store.videos[v.ID].Status != video.StatusCompleted {
+		t.Errorf("ação = %q, processamentos = %d, status = %s", d.action(), e.proc.calls, e.store.videos[v.ID].Status)
 	}
 }
 
@@ -396,6 +415,10 @@ func TestFailureNotificationErrorsRetry(t *testing.T) {
 			}
 			if len(e.files.removed) != 0 {
 				t.Error("o upload não deveria ser apagado antes da notificação")
+			}
+			// Sem ERRO gravado, a nova entrega não é tratada como duplicada.
+			if tt.name != "MarkFailed falha" && e.store.videos[v.ID].Status == video.StatusFailed {
+				t.Error("o vídeo não deveria ficar em ERRO se o evento não foi publicado")
 			}
 		})
 	}

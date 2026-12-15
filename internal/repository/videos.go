@@ -103,12 +103,14 @@ func (r *VideoRepository) getOne(ctx context.Context, q string, args ...any) (vi
 }
 
 // MarkProcessing muda o status para PROCESSANDO e incrementa attempts.
-// Vídeo já CONCLUIDO não é alterado: video.ErrAlreadyCompleted.
+// Vídeo em estado final (CONCLUIDO ou ERRO) não é alterado:
+// video.ErrAlreadyFinished. Em uma nova tentativa transitória o status ainda
+// é PROCESSANDO, então ela segue normalmente.
 // Inexistente: video.ErrNotFound.
 func (r *VideoRepository) MarkProcessing(ctx context.Context, id uuid.UUID) (video.Video, error) {
 	const q = `UPDATE videos
 	           SET status = 'PROCESSANDO', attempts = attempts + 1, error_message = NULL, updated_at = now()
-	           WHERE id = $1 AND status <> 'CONCLUIDO'
+	           WHERE id = $1 AND status NOT IN ('CONCLUIDO', 'ERRO')
 	           RETURNING ` + videoColumns
 	v, err := scanVideo(r.pool.QueryRow(ctx, q, id))
 	if err == nil {
@@ -117,13 +119,13 @@ func (r *VideoRepository) MarkProcessing(ctx context.Context, id uuid.UUID) (vid
 	if !errors.Is(err, pgx.ErrNoRows) {
 		return video.Video{}, fmt.Errorf("marcar PROCESSANDO: %w", err)
 	}
-	// Nenhuma linha: ou não existe, ou já está CONCLUIDO.
+	// Nenhuma linha: ou não existe, ou já está em estado final.
 	current, getErr := r.GetByID(ctx, id)
 	if getErr != nil {
 		return video.Video{}, getErr
 	}
-	if current.Status == video.StatusCompleted {
-		return current, video.ErrAlreadyCompleted
+	if current.Status == video.StatusCompleted || current.Status == video.StatusFailed {
+		return current, video.ErrAlreadyFinished
 	}
 	return video.Video{}, fmt.Errorf("marcar PROCESSANDO: status inesperado %s", current.Status)
 }

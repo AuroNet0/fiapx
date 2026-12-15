@@ -53,8 +53,10 @@ func (v Video) UploadPath() string {
 
 // Erros de domínio.
 var (
-	ErrNotFound            = errors.New("vídeo não encontrado")
-	ErrAlreadyCompleted    = errors.New("vídeo já processado")
+	ErrNotFound = errors.New("vídeo não encontrado")
+	// ErrAlreadyFinished: o vídeo já está em um estado final (CONCLUIDO ou ERRO)
+	// e não deve ser processado de novo.
+	ErrAlreadyFinished     = errors.New("vídeo já finalizado")
 	ErrNotReady            = errors.New("o vídeo ainda não foi processado")
 	ErrUnsupportedFormat   = errors.New("formato de arquivo não suportado. Use: " + strings.Join(AllowedExtensions(), ", "))
 	ErrInvalidContent      = errors.New("o conteúdo do arquivo não é um vídeo válido")

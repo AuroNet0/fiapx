@@ -64,6 +64,17 @@
       "vhost": "/",
       "durable": true,
       "auto_delete": false,
+      "arguments": {
+        "x-queue-type": "quorum",
+        "x-delivery-limit": 4,
+        "x-dead-letter-exchange": "video.dlx"
+      }
+    },
+    {
+      "name": "video.failed.dlq",
+      "vhost": "/",
+      "durable": true,
+      "auto_delete": false,
       "arguments": {}
     }
   ],
@@ -90,6 +101,14 @@
       "destination": "video.process.dlq",
       "destination_type": "queue",
       "routing_key": "video.process",
+      "arguments": {}
+    },
+    {
+      "source": "video.dlx",
+      "vhost": "/",
+      "destination": "video.failed.dlq",
+      "destination_type": "queue",
+      "routing_key": "video.failed",
       "arguments": {}
     }
   ]

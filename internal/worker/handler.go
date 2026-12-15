@@ -81,10 +81,10 @@ func IsPermanent(err error) bool {
 //
 //	mensagem inválida       -> Reject (DLQ)
 //	vídeo inexistente       -> Ack
-//	já CONCLUIDO            -> Ack (idempotência)
+//	já CONCLUIDO ou ERRO    -> Ack (idempotência: sem reprocessar nem 2º e-mail)
 //	sucesso                 -> CONCLUIDO, apaga o upload, Ack
-//	erro permanente         -> ERRO + video.failed, apaga o upload, Ack
-//	erro transitório        -> Retry; na última tentativa: ERRO + video.failed,
+//	erro permanente         -> video.failed + ERRO, apaga o upload, Ack
+//	erro transitório        -> Retry; na última tentativa: video.failed + ERRO,
 //	                           apaga o upload, Reject (DLQ)
 //	falha ao registrar/notificar o ERRO -> Retry (não perde a notificação)
 func (h *Handler) Handle(ctx context.Context, d queue.Delivery) {
@@ -106,8 +106,8 @@ func (h *Handler) Handle(ctx context.Context, d queue.Delivery) {
 		log.Warn("vídeo inexistente; descartando o job")
 		h.settle(log, "ack", d.Ack)
 		return
-	case errors.Is(err, video.ErrAlreadyCompleted):
-		log.Info("vídeo já processado; mensagem duplicada ignorada")
+	case errors.Is(err, video.ErrAlreadyFinished):
+		log.Info("vídeo já finalizado; mensagem duplicada ignorada", "status", v.Status)
 		h.settle(log, "ack", d.Ack)
 		return
 	case err != nil:
@@ -183,12 +183,15 @@ func (h *Handler) handleFailure(ctx context.Context, log *slog.Logger, d queue.D
 	h.settle(log, "reject", d.Reject)
 }
 
-// fail marca ERRO com a mensagem amigável, publica video.failed e apaga o
+// fail publica video.failed, marca ERRO com a mensagem amigável e apaga o
 // upload. Só a remoção do arquivo é tolerante a erro.
+//
+// A ordem importa: ERRO é um estado final (MarkProcessing o ignora), então o
+// evento é publicado ANTES de marcar ERRO. Se a publicação falhar, o vídeo
+// continua PROCESSANDO e a nova entrega tenta de novo, sem perder o e-mail.
+// O caso raro inverso (evento publicado e falha ao marcar ERRO) pode gerar um
+// e-mail repetido: preferimos duplicar a perder a notificação.
 func (h *Handler) fail(ctx context.Context, log *slog.Logger, id uuid.UUID, userMsg string) error {
-	if err := h.store.MarkFailed(ctx, id, userMsg); err != nil {
-		return fmt.Errorf("marcar ERRO: %w", err)
-	}
 	v, email, err := h.store.GetWithOwnerEmail(ctx, id)
 	if err != nil {
 		return fmt.Errorf("buscar dono do vídeo: %w", err)
@@ -202,7 +205,10 @@ func (h *Handler) fail(ctx context.Context, log *slog.Logger, id uuid.UUID, user
 	}); err != nil {
 		return fmt.Errorf("publicar video.failed: %w", err)
 	}
-	log.Info("vídeo marcado como ERRO e evento video.failed publicado")
+	if err := h.store.MarkFailed(ctx, id, userMsg); err != nil {
+		return fmt.Errorf("marcar ERRO: %w", err)
+	}
+	log.Info("evento video.failed publicado e vídeo marcado como ERRO")
 	h.removeUpload(log, v)
 	return nil
 }

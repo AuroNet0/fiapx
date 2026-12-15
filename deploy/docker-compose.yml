@@ -140,11 +140,16 @@ services:
       SMTP_HOST: mailpit
       SMTP_PORT: 1025
       SMTP_FROM: ${SMTP_FROM:-FIAP X <noreply@fiapx.local>}
+      SMTP_TIMEOUT: ${SMTP_TIMEOUT:-10s}
+      NOTIFIER_CONCURRENCY: ${NOTIFIER_CONCURRENCY:-1}
     depends_on:
       rabbitmq:
         condition: service_healthy
       mailpit:
         condition: service_healthy
+    # Maior que o tempo de desligamento do notifier (20s): termina o envio em
+    # andamento antes do SIGKILL.
+    stop_grace_period: 30s
     restart: unless-stopped
 
 volumes:

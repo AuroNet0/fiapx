@@ -1,7 +1,5 @@
-// Comando notifier: consome o evento video.failed e envia e-mail ao usuário.
-//
-// Etapa 1: apenas carrega a configuração, inicia o logger e aguarda o sinal de
-// encerramento. A lógica do serviço vem nas próximas etapas.
+// Comando notifier: consome o evento video.failed e envia e-mail ao usuário
+// (RF05). Não acessa o banco: o evento traz tudo que o e-mail precisa.
 package main
 
 import (
@@ -10,12 +8,19 @@ import (
 	"os"
 	"os/signal"
 	"syscall"
+	"time"
 
 	"github.com/AuroNet0/fiapx/internal/config"
+	"github.com/AuroNet0/fiapx/internal/notify"
 	"github.com/AuroNet0/fiapx/internal/observability"
+	"github.com/AuroNet0/fiapx/internal/queue"
 )
 
 const serviceName = "notifier"
+
+// shutdownTimeout cobre um envio em andamento (SMTP_TIMEOUT) mais um backoff;
+// o stop_grace_period do compose é maior que ele.
+const shutdownTimeout = 20 * time.Second
 
 func main() {
 	if err := run(); err != nil {
@@ -38,9 +43,36 @@ func run() error {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
-	log.Info("serviço iniciado (placeholder)", "smtp_host", cfg.SMTP.Host, "smtp_port", cfg.SMTP.Port)
+	sender, err := notify.NewSMTPSender(cfg.SMTP)
+	if err != nil {
+		return err
+	}
+	handler, err := notify.NewHandler(sender, log)
+	if err != nil {
+		return err
+	}
 
-	<-ctx.Done()
+	consumer, err := queue.NewConsumer(queue.ConsumerConfig{
+		URL:             cfg.RabbitMQ.URL,
+		Queue:           queue.QueueFailed,
+		Concurrency:     cfg.Notifier.Concurrency,
+		ShutdownTimeout: shutdownTimeout,
+		Name:            "fiapx-notifier",
+	}, handler.Handle, log)
+	if err != nil {
+		return err
+	}
+
+	log.Info("notifier iniciado",
+		"concurrency", cfg.Notifier.Concurrency,
+		"smtp_host", cfg.SMTP.Host,
+		"smtp_port", cfg.SMTP.Port,
+		"smtp_auth", cfg.SMTP.Username != "",
+		"smtp_timeout", cfg.SMTP.Timeout.String(),
+	)
+	if err := consumer.Run(ctx); err != nil {
+		return err
+	}
 	log.Info("serviço encerrado")
 	return nil
 }

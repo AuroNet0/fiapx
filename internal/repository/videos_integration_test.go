@@ -104,10 +104,7 @@ func TestVideoRepositoryIntegration(t *testing.T) {
 		if !v.UpdatedAt.After(v.CreatedAt) && !v.UpdatedAt.Equal(v.CreatedAt) {
 			t.Errorf("updated_at não atualizado")
 		}
-		if err := repo.MarkFailed(ctx, id, "não foi possível processar"); err != nil {
-			t.Fatal(err)
-		}
-		v, err = repo.MarkProcessing(ctx, id) // nova tentativa
+		v, err = repo.MarkProcessing(ctx, id) // nova tentativa transitória: ainda PROCESSANDO
 		if err != nil || v.Attempts != 2 || v.ErrorMessage != "" {
 			t.Fatalf("segunda tentativa = %+v, %v", v, err)
 		}
@@ -119,8 +116,26 @@ func TestVideoRepositoryIntegration(t *testing.T) {
 			t.Fatalf("após MarkCompleted = %+v, %v", got, err)
 		}
 		// Idempotência: CONCLUIDO não volta para PROCESSANDO.
-		if _, err := repo.MarkProcessing(ctx, id); !errors.Is(err, video.ErrAlreadyCompleted) {
+		if _, err := repo.MarkProcessing(ctx, id); !errors.Is(err, video.ErrAlreadyFinished) {
 			t.Errorf("MarkProcessing em CONCLUIDO: erro = %v", err)
+		}
+	})
+
+	t.Run("vídeo em ERRO não é reprocessado", func(t *testing.T) {
+		id := ids[1]
+		if _, err := repo.MarkProcessing(ctx, id); err != nil {
+			t.Fatal(err)
+		}
+		if err := repo.MarkFailed(ctx, id, "não foi possível processar"); err != nil {
+			t.Fatal(err)
+		}
+		v, err := repo.MarkProcessing(ctx, id)
+		if !errors.Is(err, video.ErrAlreadyFinished) || v.Status != video.StatusFailed {
+			t.Errorf("MarkProcessing em ERRO = %+v, %v; esperado ErrAlreadyFinished", v, err)
+		}
+		got, err := repo.GetByID(ctx, id)
+		if err != nil || got.Status != video.StatusFailed || got.Attempts != 1 || got.ErrorMessage != "não foi possível processar" {
+			t.Errorf("vídeo em ERRO foi alterado: %+v, %v", got, err)
 		}
 	})
 

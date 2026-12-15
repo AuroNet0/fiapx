@@ -21,6 +21,8 @@ const (
 	QueueProcess      = "video.process"
 	QueueFailed       = "video.failed"
 	QueueProcessDLQ   = "video.process.dlq"
+	QueueFailedDLQ    = "video.failed.dlq"
+	ExchangeDLX       = "video.dlx"
 
 	contentTypeJSON = "application/json"
 )

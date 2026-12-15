@@ -36,21 +36,33 @@ func TestTopologyMatchesDefinitions(t *testing.T) {
 	for _, e := range defs.Exchanges {
 		exchanges[e.Name] = true
 	}
-	if !exchanges[ExchangeVideo] {
-		t.Errorf("exchange %q não declarada", ExchangeVideo)
+	for _, e := range []string{ExchangeVideo, ExchangeDLX} {
+		if !exchanges[e] {
+			t.Errorf("exchange %q não declarada", e)
+		}
 	}
 
 	queues := map[string]map[string]any{}
 	for _, q := range defs.Queues {
 		queues[q.Name] = q.Arguments
 	}
-	for _, q := range []string{QueueProcess, QueueFailed, QueueProcessDLQ} {
+	for _, q := range []string{QueueProcess, QueueFailed, QueueProcessDLQ, QueueFailedDLQ} {
 		if _, ok := queues[q]; !ok {
 			t.Errorf("fila %q não declarada", q)
 		}
 	}
-	if queues[QueueProcess]["x-queue-type"] != "quorum" {
-		t.Errorf("%s deveria ser quorum", QueueProcess)
+	// As duas filas de trabalho são quorum, com limite de entregas e DLX.
+	for q, limit := range map[string]float64{QueueProcess: 2, QueueFailed: 4} {
+		args := queues[q]
+		if args["x-queue-type"] != "quorum" {
+			t.Errorf("%s deveria ser quorum", q)
+		}
+		if args["x-delivery-limit"] != limit {
+			t.Errorf("%s: x-delivery-limit = %v, esperado %v", q, args["x-delivery-limit"], limit)
+		}
+		if args["x-dead-letter-exchange"] != ExchangeDLX {
+			t.Errorf("%s: x-dead-letter-exchange = %v, esperado %s", q, args["x-dead-letter-exchange"], ExchangeDLX)
+		}
 	}
 
 	bound := map[[3]string]bool{}
@@ -60,6 +72,8 @@ func TestTopologyMatchesDefinitions(t *testing.T) {
 	for _, want := range [][3]string{
 		{ExchangeVideo, QueueProcess, RoutingKeyProcess},
 		{ExchangeVideo, QueueFailed, RoutingKeyFailed},
+		{ExchangeDLX, QueueProcessDLQ, RoutingKeyProcess},
+		{ExchangeDLX, QueueFailedDLQ, RoutingKeyFailed},
 	} {
 		if !bound[want] {
 			t.Errorf("binding %v não declarado", want)
